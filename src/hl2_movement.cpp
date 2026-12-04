@@ -107,7 +107,7 @@ constexpr uint64_t DESTROY_CAM = 0x2802AEBAB1981F49;              // (Cam, BOOL)
 constexpr uint64_t SET_CAM_ACTIVE = 0x9EC7FF3778D6A435;           // (Cam, BOOL)
 constexpr uint64_t RENDER_SCRIPT_CAMS = 0x1B6BD1B0CCD7EE98;       // (BOOL render, BOOL ease, int time, BOOL, BOOL, int)
 constexpr uint64_t SET_CAM_COORD = 0x611B6219061182BE;            // (Cam, Vector3, BOOL)
-constexpr uint64_t SET_CAM_ROT = 0xF52878E69C20597E;              // (Cam, Vector3 rot, int order, BOOL)
+constexpr uint64_t SET_CAM_ROT = 0xF52878E69C20597E;              // (Cam, Vector3 rot in radians, int order, BOOL)
 constexpr uint64_t SET_CAM_FOV = 0x77262BD6D89991A6;              // (Cam, float)
 // A ray, answered at once; then its result: status, hit, end, normal, entity hit.
 constexpr uint64_t SHAPE_TEST_LOS_PROBE_NOW = 0x5CE1AA79C886F927;  // (Vector3, Vector3, int flags, Entity, int) -> int
@@ -395,7 +395,8 @@ void place_camera() {
     if (!cam) return;
     Vector3 eye = add(feet, 0, 0, EYE - DUCK_DROP * duck_amount);
     call(NATIVE(SET_CAM_COORD), cam, eye, BOOL{0});
-    call(NATIVE(SET_CAM_ROT), cam, Vector3{look_pitch, 0, look_yaw}, 2, BOOL{0});
+    constexpr float RAD = 3.14159265f / 180;  // this build's camera rotations are in radians (as GET_GAMEPLAY_CAM_ROT's)
+    call(NATIVE(SET_CAM_ROT), cam, Vector3{look_pitch * RAD, 0, look_yaw * RAD}, 2, BOOL{0});
     if (!works("SET_CAM_COORD") || !works("SET_CAM_ROT")) camera_off(), own_camera = false;
 }
 
