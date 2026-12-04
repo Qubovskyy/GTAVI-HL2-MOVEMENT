@@ -290,7 +290,7 @@ void move(gta6::Ped me, const source::Input& in, float dt) {
     // NO_OFFSET puts the point GET_ENTITY_COORDS reads where it is told, so no height correction is needed.
     Vector3 root = add(feet, 0, 0, root_above_feet);
     if (works("SET_ENTITY_COORDS_NO_OFFSET"))
-        call(NATIVE(SET_ENTITY_COORDS_NO_OFFSET), me, root, BOOL{0}, BOOL{0}, BOOL{0}, 0.0f);
+        call(NATIVE(SET_ENTITY_COORDS_NO_OFFSET), me, root, BOOL{1}, BOOL{1}, BOOL{0}, 0.0f);  // keep tasks (0 cleared the turning every frame), keep IK, no warp
     else if (works("SET_ENTITY_COORDS"))
         call(NATIVE(SET_ENTITY_COORDS), me, root, BOOL{0}, BOOL{0}, BOOL{0}, BOOL{0}, 0.0f);
     if (!works("SET_ENTITY_COORDS") && !works("SET_ENTITY_COORDS_NO_OFFSET")) {
