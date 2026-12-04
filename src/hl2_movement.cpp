@@ -11,12 +11,16 @@
 // Settings: mods\hl2_movement.ini.
 //
 // Build: build.bat
+#define NOMINMAX
+#include <windows.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <set>
 #include <string>
+#include <type_traits>
 
 #include "first_person.hpp"
 #include "gta6.hpp"
@@ -27,12 +31,54 @@ namespace {
 using gta6::BOOL;
 using gta6::Vector3;
 
-// Each native's first call goes to the log first, so a crash in one shows which.
-std::set<const char*> called;
+// Natives run one by one under their own crash guard: one that crashes in this build is logged by name and
+// not called again (the mod goes on without it), instead of the loader turning the whole mod off. Each
+// native's first call is logged too.
+std::set<const char*> called, broken;
+#pragma warning(disable : 4324)  // padding for the 16-byte aligned slots is intended
+struct NativeCall {
+    uint64_t hash;
+    alignas(16) uint64_t args[GTA6_MAX_SLOTS];
+    uint32_t nargs;
+    alignas(16) uint64_t ret[GTA6_MAX_SLOTS];
+    uint32_t nret;
+};
+void run_native(void* p) {
+    auto* c = static_cast<NativeCall*>(p);
+    gta6::invoke_raw(c->hash, c->args, c->nargs, c->ret, c->nret);
+}
+unsigned long guarded(void (*f)(void*), void* p) {
+    __try {
+        f(p);
+        return 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return GetExceptionCode();
+    }
+}
+bool works(const char* name) { return !broken.count(name); }
+
 template <typename R = void, typename... A>
 R call(const char* name, uint64_t hash, const A&... a) {
+    if (!works(name)) {
+        if constexpr (std::is_void_v<R>) return;
+        else return R{};
+    }
     if (called.insert(name).second) vi::log(std::string("first call: ") + name);
-    return gta6::invoke<R>(hash, a...);
+    NativeCall c{};
+    c.hash = hash;
+    (gta6::detail::push(c.args, c.nargs, a), ...);
+    if constexpr (!std::is_void_v<R>) c.nret = gta6::detail::slots<R>();
+    if (unsigned long code = guarded(run_native, &c)) {
+        broken.insert(name);
+        char line[160];
+        std::snprintf(line, sizeof line, "%s crashed (exception 0x%08lX): not called again", name, code);
+        vi::log(line);
+    }
+    if constexpr (!std::is_void_v<R>) {
+        R r{};
+        std::memcpy(&r, c.ret, sizeof r);
+        return r;
+    }
 }
 #define NATIVE(name) #name, name
 
@@ -40,6 +86,7 @@ R call(const char* name, uint64_t hash, const A&... a) {
 constexpr uint64_t PLAYER_PED_ID = 0x6471F11FF69D8A77;            // () -> Ped
 constexpr uint64_t GET_ENTITY_COORDS = 0x6C660BB25792A0F9;        // (Entity, BOOL alive) -> Vector3
 constexpr uint64_t SET_ENTITY_COORDS = 0xF9F5FD94F97BC258;        // (Entity, Vector3, BOOL, BOOL, BOOL, BOOL clear, float)
+constexpr uint64_t SET_ENTITY_COORDS_NO_OFFSET = 0x53E25C7ADC65CCAE;  // (Entity, Vector3, BOOL, BOOL, BOOL, float)
 constexpr uint64_t SET_ENTITY_VELOCITY = 0x91692E90E3664484;      // (Entity, Vector3)
 constexpr uint64_t FREEZE_ENTITY_POSITION = 0x294E68AB82610485;   // (Entity, BOOL)
 constexpr uint64_t SET_ENTITY_VISIBLE = 0x37B27ED0E86B4B03;       // (Entity, BOOL)
@@ -61,13 +108,14 @@ constexpr float STEP = 18 * M;        // sv_stepsize
 constexpr float NON_JUMP_VELOCITY = 140;  // faster up than this and the player is not on the ground
 constexpr float MIN_FLOOR = 0.7f;     // a floor's normal points at least this much up
 
-constexpr int VK_SPACE = 0x20, VK_SHIFT = 0x10, VK_MENU = 0x12, PAD_A = 0xC3, PAD_LS = 0xD1, PAD_DPAD_LEFT = 0xCD;
+constexpr int PAD_A = 0xC3, PAD_LS = 0xD1, PAD_DPAD_LEFT = 0xCD;
 
 source::Settings settings;
 std::atomic<bool> enabled{false};
 std::atomic<bool> jump_pressed{false};  // set by a new press of the jump key, used by the next tick
 uint32_t toggle_key = 0x75;             // F6
 bool hud = true, use_first_person = true, hide_body = true, have_first_person = false;
+bool freeze = false;  // hold the ped with FREEZE_ENTITY_POSITION (off: the game turns it with the mouse in first person)
 int trace_flags = -1;
 
 // The player as the mod moves them: feet in the world (metres), velocity in units/s.
@@ -88,6 +136,7 @@ void load_settings() {
     hud = vi::config("hud", 1) != 0;
     use_first_person = vi::config("first_person", 1) != 0;
     hide_body = vi::config("hide_body", 1) != 0;
+    freeze = vi::config("freeze", 0) != 0;
     trace_flags = static_cast<int>(vi::config("trace_flags", -1));
     toggle_key = static_cast<uint32_t>(vi::config("toggle_key", 0x75));
     auto set = [](const char* key, float& v) { v = static_cast<float>(vi::config(key, v)); };
@@ -140,7 +189,7 @@ Trace ground(gta6::Ped me, Vector3 at, float above, float below) {
 void release(gta6::Ped me, bool keep_speed) {
     if (!held) return;
     held = false;
-    call(NATIVE(FREEZE_ENTITY_POSITION), me, BOOL{0});
+    if (freeze) call(NATIVE(FREEZE_ENTITY_POSITION), me, BOOL{0});
     call(NATIVE(SET_ENTITY_VISIBLE), me, BOOL{1});
     if (keep_speed) call(NATIVE(SET_ENTITY_VELOCITY), me, Vector3{vel.x * M, vel.y * M, vel.z * M});
 }
@@ -166,7 +215,7 @@ bool take(gta6::Ped me) {
     placed = false;
     held = true;
     held_ped = me;
-    call(NATIVE(FREEZE_ENTITY_POSITION), me, BOOL{1});
+    if (freeze) call(NATIVE(FREEZE_ENTITY_POSITION), me, BOOL{1});
     return true;
 }
 
@@ -234,7 +283,18 @@ void move(gta6::Ped me, const source::Input& in, float dt) {
         on_ground = false;
     }
 
-    call(NATIVE(SET_ENTITY_COORDS), me, add(feet, 0, 0, root_above_feet + z_fix), BOOL{0}, BOOL{0}, BOOL{0}, BOOL{0}, 0.0f);
+    // The first way of placing the ped that works in this build; the game's own fall is taken out each frame.
+    Vector3 root = add(feet, 0, 0, root_above_feet + z_fix);
+    if (works("SET_ENTITY_COORDS"))
+        call(NATIVE(SET_ENTITY_COORDS), me, root, BOOL{0}, BOOL{0}, BOOL{0}, BOOL{0}, 0.0f);
+    else if (works("SET_ENTITY_COORDS_NO_OFFSET"))
+        call(NATIVE(SET_ENTITY_COORDS_NO_OFFSET), me, root, BOOL{1}, BOOL{1}, BOOL{1}, 0.0f);
+    if (!works("SET_ENTITY_COORDS") && !works("SET_ENTITY_COORDS_NO_OFFSET")) {
+        problem = "the game crashed every way of placing the player (see viloader.log)";
+        release(me, false);
+        return;
+    }
+    if (!freeze) call(NATIVE(SET_ENTITY_VELOCITY), me, Vector3{});
     placed = true;
 }
 
@@ -284,7 +344,7 @@ void tick() {
         speedometer(0, "paused");
         return;
     }
-    if (hide_body) call(NATIVE(SET_ENTITY_VISIBLE), me, BOOL{0});
+    if (hide_body && problem.empty()) call(NATIVE(SET_ENTITY_VISIBLE), me, BOOL{0});
     for (const char* control : {"INPUT_JUMP", "INPUT_SPRINT", "INPUT_MOVE_LR", "INPUT_MOVE_UD", "INPUT_COVER"})
         call(NATIVE(DISABLE_CONTROL_ACTION), 0, gta6::joaat(control), BOOL{1});
     if (!held && problem.empty() && !take(me)) vi::log("cannot move the player: " + problem);
@@ -309,6 +369,15 @@ void tick() {
     in.sprint = vi::key_down(VK_SHIFT) || vi::key_down(PAD_LS);
     in.walk = vi::key_down(VK_MENU);
     move(me, in, dt);
+    static float since_report = 0;  // once a second: what the mod reads and does, for the log
+    if ((since_report += dt) >= 1) {
+        since_report = 0;
+        char line[200];
+        std::snprintf(line, sizeof line, "input fwd %.2f side %.2f jump %d | cam yaw %.0f | feet %.1f %.1f %.1f | %.0f u/s %s",
+                      in.forward, in.side, in.jump ? 1 : 0, call<Vector3>(NATIVE(GET_GAMEPLAY_CAM_ROT), 2).z, feet.x,
+                      feet.y, feet.z, source::length2d(vel), on_ground ? "ground" : "air");
+        vi::log(line);
+    }
     speedometer(source::length2d(vel), nullptr);
 }
 
