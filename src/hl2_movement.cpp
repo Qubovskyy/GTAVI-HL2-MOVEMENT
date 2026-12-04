@@ -104,11 +104,14 @@ constexpr uint64_t GET_SHAPE_TEST_RESULT = 0xAEF704E212175383;     // (int, BOOL
 constexpr float M = 0.0254f;          // metres per Source unit (an inch)
 constexpr float RADIUS = 16 * M;      // HL2's hull: 32 x 32 x 72 units
 constexpr float HEIGHT = 72 * M;
+constexpr float DUCK_HEIGHT = 36 * M; // ducked hull (the eyes drop as much: 64 -> 28)
+constexpr float DUCK_DROP = HEIGHT - DUCK_HEIGHT;
+constexpr float TIME_TO_DUCK = 0.4f, TIME_TO_UNDUCK = 0.2f;
 constexpr float STEP = 18 * M;        // sv_stepsize
 constexpr float NON_JUMP_VELOCITY = 140;  // faster up than this and the player is not on the ground
 constexpr float MIN_FLOOR = 0.7f;     // a floor's normal points at least this much up
 
-constexpr int PAD_A = 0xC3, PAD_LS = 0xD1, PAD_DPAD_LEFT = 0xCD;
+constexpr int PAD_A = 0xC3, PAD_B = 0xC4, PAD_LS = 0xD1, PAD_DPAD_LEFT = 0xCD;
 
 source::Settings settings;
 std::atomic<bool> enabled{false};
@@ -125,6 +128,8 @@ float root_above_feet = 1.0f;  // GET_ENTITY_COORDS' point above the feet
 
 source::Vec3 vel{};
 bool on_ground = true;
+bool ducked = false;      // the hull is the ducked one
+float duck_amount = 0;    // 0..1: how far the eyes are down
 gta6::Ped held_ped{};
 std::string problem;  // shown under the speedometer when the mod cannot move the player
 
@@ -213,6 +218,7 @@ bool take(gta6::Ped me) {
     feet = Vector3{root.x, root.y, down.end.z};
     vel = {};
     on_ground = true;
+    ducked = false, duck_amount = 0;
     held = true;
     held_ped = me;
     if (freeze) call(NATIVE(FREEZE_ENTITY_POSITION), me, BOOL{1});
@@ -238,7 +244,8 @@ void slide(gta6::Ped me, float dt) {
         float ux = dx / len, uy = dy / len, reach = len + RADIUS;
         float best = 1;
         Vector3 normal{};
-        for (float h : {STEP + 0.05f, HEIGHT * 0.5f, HEIGHT - 0.1f}) {
+        float height = ducked ? DUCK_HEIGHT : HEIGHT;
+        for (float h : {std::min(STEP + 0.05f, height * 0.5f), height * 0.5f, height - 0.1f}) {
             Vector3 from = add(feet, 0, 0, h);
             Trace t = trace(me, from, add(from, ux * reach, uy * reach, 0));
             if (!t.hit) continue;
@@ -260,15 +267,34 @@ void slide(gta6::Ped me, float dt) {
     }
 }
 
-void move(gta6::Ped me, const source::Input& in, float dt) {
+// CGameMovement::Duck: on the ground the eyes go down over 0.4 s; in the air the legs come up at once (the
+// eyes stay), which is the duck jump. Standing up needs room: above on the ground, below in the air.
+void duck(gta6::Ped me, bool want, float dt) {
+    if (want && !ducked) {
+        ducked = true;
+        if (!on_ground) feet.z += DUCK_DROP, duck_amount = 1;
+    } else if (!want && ducked) {
+        if (on_ground) {
+            Vector3 head = add(feet, 0, 0, DUCK_HEIGHT - 0.05f);
+            if (!trace(me, head, add(head, 0, 0, DUCK_DROP + 0.05f)).hit) ducked = false;
+        } else if (!trace(me, add(feet, 0, 0, 0.02f), add(feet, 0, 0, -DUCK_DROP)).hit) {
+            ducked = false, feet.z -= DUCK_DROP, duck_amount = 0;
+        }
+    }
+    duck_amount = ducked ? std::min(1.0f, duck_amount + dt / TIME_TO_DUCK) : std::max(0.0f, duck_amount - dt / TIME_TO_UNDUCK);
+}
+
+void move(gta6::Ped me, source::Input in, bool want_duck, float dt) {
     float yaw = view_yaw();
+    duck(me, want_duck, dt);
+    in.ducked = ducked && duck_amount >= 1;
     source::move(vel, on_ground, yaw, in, dt, settings);
     slide(me, dt);
 
     float dz = vel.z * M * dt;
     float was_z = feet.z;
     if (dz > 0) {  // the head against a ceiling
-        Vector3 head = add(feet, 0, 0, HEIGHT - 0.05f);
+        Vector3 head = add(feet, 0, 0, (ducked ? DUCK_HEIGHT : HEIGHT) - 0.05f);
         Trace t = trace(me, head, add(head, 0, 0, dz + 0.05f));
         if (t.hit) dz = std::max(0.0f, t.fraction * (dz + 0.05f) - 0.05f), vel.z = 0;
     }
@@ -288,7 +314,7 @@ void move(gta6::Ped me, const source::Input& in, float dt) {
 
     // The first way of placing the ped that works in this build; the game's own fall is taken out each frame.
     // NO_OFFSET puts the point GET_ENTITY_COORDS reads where it is told, so no height correction is needed.
-    Vector3 root = add(feet, 0, 0, root_above_feet);
+    Vector3 root = add(feet, 0, 0, root_above_feet - DUCK_DROP * duck_amount);  // ducked: the ped (and the eyes) lower
     if (works("SET_ENTITY_COORDS_NO_OFFSET"))
         call(NATIVE(SET_ENTITY_COORDS_NO_OFFSET), me, root, BOOL{1}, BOOL{1}, BOOL{0}, 0.0f);  // keep tasks (0 cleared the turning every frame), keep IK, no warp
     else if (works("SET_ENTITY_COORDS"))
@@ -348,7 +374,7 @@ void tick() {
         return;
     }
     if (hide_body && problem.empty()) call(NATIVE(SET_ENTITY_VISIBLE), me, BOOL{0});
-    for (const char* control : {"INPUT_JUMP", "INPUT_SPRINT", "INPUT_MOVE_LR", "INPUT_MOVE_UD", "INPUT_COVER"})
+    for (const char* control : {"INPUT_JUMP", "INPUT_SPRINT", "INPUT_MOVE_LR", "INPUT_MOVE_UD", "INPUT_COVER", "INPUT_DUCK"})
         call(NATIVE(DISABLE_CONTROL_ACTION), 0, gta6::joaat(control), BOOL{1});
     if (!held && problem.empty() && !take(me)) vi::log("cannot move the player: " + problem);
     if (!held) {
@@ -377,14 +403,14 @@ void tick() {
     in.jump = jump;
     in.sprint = vi::key_down(VK_SHIFT) || vi::key_down(PAD_LS);
     in.walk = vi::key_down(VK_MENU);
-    move(me, in, dt);
+    move(me, in, vi::key_down(VK_CONTROL) || vi::key_down(PAD_B), dt);
     static float since_report = 0;  // once a second: what the mod reads and does, for the log
     if ((since_report += dt) >= 1) {
         since_report = 0;
         char line[200];
-        std::snprintf(line, sizeof line, "input fwd %.2f side %.2f jump %d | cam yaw %.0f | feet %.1f %.1f %.1f | %.0f u/s %s",
+        std::snprintf(line, sizeof line, "input fwd %.2f side %.2f jump %d | cam yaw %.0f | feet %.1f %.1f %.1f | %.0f u/s %s%s",
                       in.forward, in.side, in.jump ? 1 : 0, last_yaw, feet.x,
-                      feet.y, feet.z, source::length2d(vel), on_ground ? "ground" : "air");
+                      feet.y, feet.z, source::length2d(vel), on_ground ? "ground" : "air", ducked ? " ducked" : "");
         vi::log(line);
     }
     speedometer(source::length2d(vel), nullptr);
@@ -411,5 +437,5 @@ VI_EXPORT void vi_mod_ready(const ViApi*) {
         return;
     }
     gta6::on_tick(tick);
-    vi::log("ready: F6 or D-pad Left toggles; WASD, Space, Shift, Alt");
+    vi::log("ready: F6 or D-pad Left toggles; WASD, Space, Shift, Alt, Ctrl");
 }

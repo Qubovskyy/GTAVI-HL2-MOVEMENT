@@ -12,7 +12,7 @@ What it does, as Source SDK 2013's `CGameMovement` with HL2's settings:
   and bunny hopping;
 - the jump (21 units, `sv_gravity 600`), a new press for every jump;
 - HL2's jump boost, and with it accelerated back-hopping;
-- walk 150, run 190, sprint 320 u/s; a speedometer in u/s while it is on.
+- walk 150, run 190, sprint 320 u/s, ducked a third of that; a speedometer in u/s while it is on.
 
 | | Keyboard | Pad |
 | --- | --- | --- |
@@ -21,6 +21,7 @@ What it does, as Source SDK 2013's `CGameMovement` with HL2's settings:
 | Jump | Space | A |
 | Sprint | Shift | left stick click |
 | Walk | Alt | |
+| Duck (in the air: duck jump) | Ctrl | B |
 
 It pauses itself in vehicles, in water, when ragdolling or dead.
 

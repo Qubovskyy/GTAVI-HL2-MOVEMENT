@@ -32,6 +32,7 @@ struct Input {
     bool jump = false;  // pressed this frame (Source needs a new press for every jump)
     bool sprint = false;
     bool walk = false;
+    bool ducked = false;  // fully ducked (FL_DUCKING): a third of the speed on the ground, no sprint
 };
 
 inline float length2d(const Vec3& v) { return std::sqrt(v.x * v.x + v.y * v.y); }
@@ -72,11 +73,12 @@ inline void air_accelerate(Vec3& vel, Vec3 wishdir, float wishspeed, float accel
 // One frame of FullWalkMove. `yaw_deg` is the view's yaw (0 = +y, counter-clockwise, as GTA's headings).
 // `on_ground` comes from the game; the result says whether the player jumped this frame.
 inline bool move(Vec3& vel, bool on_ground, float yaw_deg, const Input& in, float dt, const Settings& s = {}) {
-    float maxspeed = in.sprint ? s.sprint_speed : in.walk ? s.walk_speed : s.run_speed;
+    float maxspeed = in.sprint && !in.ducked ? s.sprint_speed : in.walk ? s.walk_speed : s.run_speed;
     // CheckParameters: the keys' move, scaled down to maxspeed.
     float fmove = in.forward * s.move_speed, smove = in.side * s.move_speed;
     float spd = std::sqrt(fmove * fmove + smove * smove);
     if (spd > maxspeed) fmove *= maxspeed / spd, smove *= maxspeed / spd;
+    if (in.ducked && on_ground) fmove *= 0.33333333f, smove *= 0.33333333f;  // HandleDuckingSpeedCrop
 
     float yaw = yaw_deg * 3.14159265f / 180.0f;
     Vec3 forward{-std::sin(yaw), std::cos(yaw), 0}, right{std::cos(yaw), std::sin(yaw), 0};
@@ -92,7 +94,7 @@ inline bool move(Vec3& vel, bool on_ground, float yaw_deg, const Input& in, floa
         on_ground = false;
         // HL2's jump boost (#ifdef HL2_DLL): half the forward move added along the view, up to 1.5x maxspeed;
         // backwards when moving backwards, which is accelerated back-hopping.
-        float perc = in.sprint ? 0.1f : 0.5f;
+        float perc = in.sprint && !in.ducked ? 0.1f : 0.5f;
         float addition = std::fabs(fmove * perc);
         float most = maxspeed + maxspeed * perc;
         float newspeed = addition + length2d(vel);
