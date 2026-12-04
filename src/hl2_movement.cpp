@@ -191,6 +191,9 @@ Vector3 add(Vector3 a, float x, float y, float z) { return Vector3{a.x + x, a.y 
 
 Trace trace(gta6::Ped me, Vector3 from, Vector3 to) {
     Trace t;
+    // As outside any game script: with one, the result makes a script handle of what the ray hit, and crashes on
+    // the map.
+    gta6::NoScript no_script;
     int handle = call<int>(NATIVE(SHAPE_TEST_LOS_PROBE_NOW), from, to, trace_flags, me, 7);
     if (handle == 0) return t;
 
@@ -314,12 +317,13 @@ void take_mouse(bool on) {
     mouse_ours = on;
 }
 
-// Each frame the camera is on: the cursor held in the middle of the game's window while it is in front.
+// Each frame the camera is on: the cursor held in the bottom right corner of the game's window while it is in
+// front, where it is (nearly) out of sight; the mouse is read raw, not from it.
 void hold_cursor() {
     auto window = static_cast<HWND>(vi::api()->game_window());
     RECT r;
     if (!window || GetForegroundWindow() != window || !GetClientRect(window, &r)) return;
-    POINT mid{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+    POINT mid{r.right - 1, r.bottom - 1};
     ClientToScreen(window, &mid);
     RECT dot{mid.x, mid.y, mid.x + 1, mid.y + 1};
     ClipCursor(&dot);
