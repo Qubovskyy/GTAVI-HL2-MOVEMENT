@@ -13,6 +13,7 @@
 // Build: build.bat
 #define NOMINMAX
 #include <windows.h>
+#pragma comment(lib, "user32.lib")
 
 #include <algorithm>
 #include <atomic>
@@ -21,6 +22,7 @@
 #include <set>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 #include "first_person.hpp"
 #include "gta6.hpp"
@@ -97,6 +99,13 @@ constexpr uint64_t IS_PED_IN_ANY_VEHICLE = 0xE2DA35F466854298;    // (Ped, BOOL,
 constexpr uint64_t IS_PED_SWIMMING = 0xED6A4B3D621CD89C;          // (Ped) -> BOOL
 constexpr uint64_t IS_PED_RAGDOLL = 0xA7E3A4AAB81B1688;           // (Ped) -> BOOL
 constexpr uint64_t DISABLE_CONTROL_ACTION = 0xF863094301664992;   // (int group, Hash control, BOOL)
+constexpr uint64_t CREATE_CAMERA = 0x15B993B9A8320786;            // (Hash camHash, BOOL active) -> Cam
+constexpr uint64_t DESTROY_CAM = 0x2802AEBAB1981F49;              // (Cam, BOOL)
+constexpr uint64_t SET_CAM_ACTIVE = 0x9EC7FF3778D6A435;           // (Cam, BOOL)
+constexpr uint64_t RENDER_SCRIPT_CAMS = 0x1B6BD1B0CCD7EE98;       // (BOOL render, BOOL ease, int time, BOOL, BOOL, int)
+constexpr uint64_t SET_CAM_COORD = 0x611B6219061182BE;            // (Cam, Vector3, BOOL)
+constexpr uint64_t SET_CAM_ROT = 0xF52878E69C20597E;              // (Cam, Vector3 rot, int order, BOOL)
+constexpr uint64_t SET_CAM_FOV = 0x77262BD6D89991A6;              // (Cam, float)
 // A ray, answered at once; then its result: status, hit, end, normal, entity hit.
 constexpr uint64_t SHAPE_TEST_LOS_PROBE_NOW = 0x5CE1AA79C886F927;  // (Vector3, Vector3, int flags, Entity, int) -> int
 constexpr uint64_t GET_SHAPE_TEST_RESULT = 0xAEF704E212175383;     // (int, BOOL*, Vector3*, Vector3*, Entity*, BOOL) -> int
@@ -111,6 +120,8 @@ constexpr float STEP = 18 * M;        // sv_stepsize
 constexpr float NON_JUMP_VELOCITY = 140;  // faster up than this and the player is not on the ground
 constexpr float MIN_FLOOR = 0.7f;     // a floor's normal points at least this much up
 
+constexpr float EYE = 64 * M;         // VEC_VIEW: the eyes above the feet (ducked: 28 units)
+
 constexpr int PAD_A = 0xC3, PAD_B = 0xC4, PAD_LS = 0xD1, PAD_DPAD_LEFT = 0xCD;
 
 source::Settings settings;
@@ -119,6 +130,11 @@ std::atomic<bool> jump_pressed{false};  // set by a new press of the jump key, u
 uint32_t toggle_key = 0x75;             // F6
 bool hud = true, use_first_person = true, hide_body = true, have_first_person = false;
 bool freeze = false;  // hold the ped with FREEZE_ENTITY_POSITION (off: the game turns it with the mouse in first person)
+bool autobhop = true;        // holding jump jumps again on landing
+bool own_camera = true;      // the mod's own camera and mouse (else the game's camera)
+float sensitivity = 3.0f;    // HL2's: degrees per mouse count = sensitivity * 0.022 (m_yaw, m_pitch)
+float stick_speed = 200.0f;  // degrees per second at full right stick
+float fov = 60.0f;           // vertical; HL2's 75 at 4:3
 int trace_flags = 1;  // map only: a ray that hits an entity crashes in GET_SHAPE_TEST_RESULT (it makes the entity a script handle)
 
 // The player as the mod moves them: feet in the world (metres), velocity in units/s.
@@ -143,6 +159,11 @@ void load_settings() {
     freeze = vi::config("freeze", 0) != 0;
     trace_flags = static_cast<int>(vi::config("trace_flags", 1));
     toggle_key = static_cast<uint32_t>(vi::config("toggle_key", 0x75));
+    autobhop = vi::config("autobhop", 1) != 0;
+    own_camera = vi::config("own_camera", 1) != 0;
+    sensitivity = static_cast<float>(vi::config("sensitivity", 3.0));
+    stick_speed = static_cast<float>(vi::config("stick_speed", 200.0));
+    fov = static_cast<float>(vi::config("fov", 60.0));
     auto set = [](const char* key, float& v) { v = static_cast<float>(vi::config(key, v)); };
     set("sv_friction", settings.friction);
     set("sv_stopspeed", settings.stopspeed);
@@ -192,7 +213,10 @@ Trace ground(gta6::Ped me, Vector3 at, float above, float below) {
 
 // --- taking the ped and giving it back ---
 
+void camera_off();
+
 void release(gta6::Ped me, bool keep_speed) {
+    camera_off();
     if (!held) return;
     held = false;
     if (freeze) call(NATIVE(FREEZE_ENTITY_POSITION), me, BOOL{0});
@@ -223,6 +247,131 @@ bool take(gta6::Ped me) {
     held_ped = me;
     if (freeze) call(NATIVE(FREEZE_ENTITY_POSITION), me, BOOL{1});
     return true;
+}
+
+// --- the mouse, read raw ---
+// The mod's own mouse: raw counts (no smoothing, no acceleration) from a window of its own, while the mod's
+// camera is on. Raw input goes to one window per process, so the game's (Darner's) registration is saved and
+// given back when the camera goes off.
+std::atomic<long> mouse_dx{0}, mouse_dy{0};
+HWND raw_window = nullptr;
+std::vector<RAWINPUTDEVICE> saved_raw;
+bool mouse_ours = false;
+
+LRESULT CALLBACK raw_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_INPUT) {
+        RAWINPUT in;
+        UINT size = sizeof in;
+        if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lp), RID_INPUT, &in, &size, sizeof(RAWINPUTHEADER)) != UINT(-1) &&
+            in.header.dwType == RIM_TYPEMOUSE && !(in.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
+            mouse_dx += in.data.mouse.lLastX;
+            mouse_dy += in.data.mouse.lLastY;
+        }
+    }
+    return DefWindowProcA(w, msg, wp, lp);
+}
+
+void start_raw_thread() {
+    CreateThread(nullptr, 0, [](void*) -> DWORD {
+        WNDCLASSA wc{};
+        wc.lpfnWndProc = raw_proc;
+        wc.hInstance = GetModuleHandleA(nullptr);
+        wc.lpszClassName = "hl2_movement_mouse";
+        RegisterClassA(&wc);
+        raw_window = CreateWindowExA(0, wc.lpszClassName, "", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
+        MSG m;
+        while (GetMessageA(&m, nullptr, 0, 0) > 0) DispatchMessageA(&m);
+        return 0;
+    }, nullptr, 0, nullptr);
+}
+
+void take_mouse(bool on) {
+    if (on == mouse_ours || !raw_window) return;
+    if (on) {
+        UINT n = 0;
+        GetRegisteredRawInputDevices(nullptr, &n, sizeof(RAWINPUTDEVICE));
+        saved_raw.resize(n);
+        if (n && GetRegisteredRawInputDevices(saved_raw.data(), &n, sizeof(RAWINPUTDEVICE)) == UINT(-1)) saved_raw.clear();
+        RAWINPUTDEVICE mouse{1, 2, RIDEV_INPUTSINK, raw_window};  // generic desktop, mouse
+        if (!RegisterRawInputDevices(&mouse, 1, sizeof mouse)) {
+            vi::log("could not read the mouse raw: the camera turns with the pad only");
+            return;
+        }
+        mouse_dx = mouse_dy = 0;
+    } else {
+        ClipCursor(nullptr);
+        bool restored = false;
+        for (auto& d : saved_raw)
+            if (d.usUsagePage == 1 && d.usUsage == 2) restored = RegisterRawInputDevices(&d, 1, sizeof d);
+        if (!restored) {
+            RAWINPUTDEVICE none{1, 2, RIDEV_REMOVE, nullptr};
+            RegisterRawInputDevices(&none, 1, sizeof none);
+        }
+    }
+    mouse_ours = on;
+}
+
+// Each frame the camera is on: the cursor held in the middle of the game's window while it is in front.
+void hold_cursor() {
+    auto window = static_cast<HWND>(vi::api()->game_window());
+    RECT r;
+    if (!window || GetForegroundWindow() != window || !GetClientRect(window, &r)) return;
+    POINT mid{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+    ClientToScreen(window, &mid);
+    RECT dot{mid.x, mid.y, mid.x + 1, mid.y + 1};
+    ClipCursor(&dot);
+}
+
+// --- the mod's camera: HL2's view at the eyes, turned by the mouse with no limit ---
+gta6::Cam cam = 0;
+float look_yaw = 0, look_pitch = 0;  // degrees: GTA's heading (counter-clockwise), pitch up positive
+
+bool camera_on(float start_yaw, float start_pitch) {
+    if (cam) return true;
+    if (!own_camera || !works("CREATE_CAMERA")) return false;
+    cam = call<gta6::Cam>(NATIVE(CREATE_CAMERA), gta6::joaat("DEFAULT_SCRIPTED_CAMERA"), BOOL{1});
+    if (!cam) {
+        vi::log("the game made no camera: the game's camera stays");
+        broken.insert("CREATE_CAMERA");
+        return false;
+    }
+    look_yaw = start_yaw, look_pitch = start_pitch;
+    call(NATIVE(SET_CAM_ACTIVE), cam, BOOL{1});
+    call(NATIVE(SET_CAM_FOV), cam, fov);
+    call(NATIVE(RENDER_SCRIPT_CAMS), BOOL{1}, BOOL{0}, 0, BOOL{1}, BOOL{0}, 0);
+    take_mouse(true);
+    return true;
+}
+
+void camera_off() {
+    take_mouse(false);
+    if (!cam) return;
+    call(NATIVE(RENDER_SCRIPT_CAMS), BOOL{0}, BOOL{0}, 0, BOOL{1}, BOOL{0}, 0);
+    call(NATIVE(DESTROY_CAM), cam, BOOL{0});
+    cam = 0;
+}
+
+// The mouse's and the right stick's turn since the last frame; then the camera at the eyes.
+void look(float dt) {
+    float k = sensitivity * 0.022f;
+    look_yaw -= mouse_dx.exchange(0) * k;
+    look_pitch -= mouse_dy.exchange(0) * k;
+    if (auto pad = vi::pad(0)) {
+        auto stick = [](int16_t v) { return std::abs(v) < 8689 ? 0.0f : v / 32767.0f; };  // XInput's right dead zone
+        look_yaw -= stick(pad->thumb_rx) * stick_speed * dt;
+        look_pitch += stick(pad->thumb_ry) * stick_speed * dt;
+    }
+    look_yaw = std::remainder(look_yaw, 360.0f);
+    look_pitch = std::clamp(look_pitch, -89.0f, 89.0f);  // cl_pitchup, cl_pitchdown
+    hold_cursor();
+}
+
+void place_camera() {
+    if (!cam) return;
+    Vector3 eye = add(feet, 0, 0, EYE - DUCK_DROP * duck_amount);
+    call(NATIVE(SET_CAM_COORD), cam, eye, BOOL{0});
+    call(NATIVE(SET_CAM_ROT), cam, Vector3{look_pitch, 0, look_yaw}, 2, BOOL{0});
+    if (!works("SET_CAM_COORD") || !works("SET_CAM_ROT")) camera_off(), own_camera = false;
 }
 
 // --- one frame of Source's movement against the world ---
@@ -285,7 +434,7 @@ void duck(gta6::Ped me, bool want, float dt) {
 }
 
 void move(gta6::Ped me, source::Input in, bool want_duck, float dt) {
-    float yaw = view_yaw();
+    float yaw = cam ? (last_yaw = look_yaw) : view_yaw();
     duck(me, want_duck, dt);
     in.ducked = ducked && duck_amount >= 1;
     source::move(vel, on_ground, yaw, in, dt, settings);
@@ -325,6 +474,7 @@ void move(gta6::Ped me, source::Input in, bool want_duck, float dt) {
         return;
     }
     if (!freeze) call(NATIVE(SET_ENTITY_VELOCITY), me, Vector3{});
+    place_camera();
 }
 
 // --- the frame ---
@@ -374,7 +524,7 @@ void tick() {
         return;
     }
     if (hide_body && problem.empty()) call(NATIVE(SET_ENTITY_VISIBLE), me, BOOL{0});
-    for (const char* control : {"INPUT_JUMP", "INPUT_SPRINT", "INPUT_MOVE_LR", "INPUT_MOVE_UD", "INPUT_COVER", "INPUT_DUCK"})
+    for (const char* control : {"INPUT_JUMP", "INPUT_SPRINT", "INPUT_MOVE_LR", "INPUT_MOVE_UD", "INPUT_COVER", "INPUT_DUCK", "INPUT_LOOK_LR", "INPUT_LOOK_UD"})
         call(NATIVE(DISABLE_CONTROL_ACTION), 0, gta6::joaat(control), BOOL{1});
     if (!held && problem.empty() && !take(me)) vi::log("cannot move the player: " + problem);
     if (!held) {
@@ -391,6 +541,11 @@ void tick() {
     float dt = gta6::invoke<float>(GET_FRAME_TIME);
     if (!(dt > 0)) return;
     if (dt > 0.05f) dt = 0.05f;
+    if (!cam && own_camera) {
+        Vector3 rot = call<Vector3>(NATIVE(GET_GAMEPLAY_CAM_ROT), 2);
+        camera_on(rot.z * 57.29578f, rot.x * 57.29578f);
+    }
+    if (cam) look(dt);
 
     source::Input in;
     in.forward = axis('W', 'S');
@@ -400,7 +555,7 @@ void tick() {
         if (in.forward == 0) in.forward = stick(pad->thumb_ly);
         if (in.side == 0) in.side = stick(pad->thumb_lx);
     }
-    in.jump = jump;
+    in.jump = jump || (autobhop && (vi::key_down(VK_SPACE) || vi::key_down(PAD_A)));  // held: jumps on landing
     in.sprint = vi::key_down(VK_SHIFT) || vi::key_down(PAD_LS);
     in.walk = vi::key_down(VK_MENU);
     move(me, in, vi::key_down(VK_CONTROL) || vi::key_down(PAD_B), dt);
@@ -422,6 +577,7 @@ VI_EXPORT int vi_mod_init(const ViApi* api) {
     if (!vi::init(api)) return 1;
     load_settings();
     have_first_person = first_person::init();
+    start_raw_thread();
     if (!have_first_person) vi::log("the first-person view was not found in this build: HL2 movement stays in the game's view");
     vi::on_key([](uint32_t vk, bool down) {
         if (!down) return;
