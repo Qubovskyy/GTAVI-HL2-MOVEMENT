@@ -59,6 +59,9 @@ unsigned long guarded(void (*f)(void*), void* p) {
 }
 bool works(const char* name) { return !broken.count(name); }
 
+uintptr_t handler_result = 0;
+void run_handler(void* f) { handler_result = reinterpret_cast<uintptr_t (*)()>(f)(); }
+
 template <typename R = void, typename... A>
 R call(const char* name, uint64_t hash, const A&... a) {
     if (!works(name)) {
@@ -324,11 +327,25 @@ void hold_cursor() {
 
 // --- the mod's camera: HL2's view at the eyes, turned by the mouse with no limit ---
 gta6::Cam cam = 0;
+
+// The game's getter of the running script's handler, which a camera is given to: null outside a script with one
+// (the native then crashes inside, holding the natives' lock). gta6 lends the ticks such a script when it can.
+using HandlerFn = uintptr_t (*)();
+HandlerFn script_handler = nullptr;
+bool can_make_things() {
+    handler_result = 0;
+    return script_handler && guarded(run_handler, reinterpret_cast<void*>(script_handler)) == 0 && handler_result != 0;
+}
 float look_yaw = 0, look_pitch = 0;  // degrees: GTA's heading (counter-clockwise), pitch up positive
 
 bool camera_on(float start_yaw, float start_pitch) {
     if (cam) return true;
     if (!own_camera || !works("CREATE_CAMERA")) return false;
+    if (!can_make_things()) {
+        static bool told = false;
+        if (!told) told = true, vi::log("no game script to make the camera in yet: the game's camera until there is one");
+        return false;
+    }
     cam = call<gta6::Cam>(NATIVE(CREATE_CAMERA), gta6::joaat("DEFAULT_SCRIPTED_CAMERA"), BOOL{1});
     if (!cam) {
         vi::log("the game made no camera: the game's camera stays");
@@ -346,6 +363,10 @@ bool camera_on(float start_yaw, float start_pitch) {
 void camera_off() {
     take_mouse(false);
     if (!cam) return;
+    if (!can_make_things()) {
+        vi::log("no game script to take the camera down in: it stays until the next frame that has one");
+        return;
+    }
     call(NATIVE(RENDER_SCRIPT_CAMS), BOOL{0}, BOOL{0}, 0, BOOL{1}, BOOL{0}, 0);
     call(NATIVE(DESTROY_CAM), cam, BOOL{0});
     cam = 0;
@@ -498,6 +519,7 @@ void tick() {
     gta6::Ped me = gta6::invoke<gta6::Ped>(PLAYER_PED_ID);
     if (held && me != held_ped) held = false;  // a new player ped (death, a switch): the old one is not ours
     if (!enabled) {
+        if (cam) camera_off();  // again, if it could not go down before
         if (was_enabled) {
             release(me, true);
             if (have_first_person) first_person::keep(false);
@@ -578,6 +600,10 @@ VI_EXPORT int vi_mod_init(const ViApi* api) {
     load_settings();
     have_first_person = first_person::init();
     start_raw_thread();
+    if (auto at = vi::find("56 48 83 EC 30 48 8D 74 24 2C 48 89 F1 E8 ?? ?? ?? ?? 8B 0E E8 ?? ?? ?? ?? 48 85 C0 74 0D 48 8B 80 ?? ?? ?? ?? 48 83 C4 30 5E C3"))
+        script_handler = reinterpret_cast<HandlerFn>(*at);
+    else
+        vi::log("the game's script handler getter was not found: the game's camera stays");
     if (!have_first_person) vi::log("the first-person view was not found in this build: HL2 movement stays in the game's view");
     vi::on_key([](uint32_t vk, bool down) {
         if (!down) return;
