@@ -1,8 +1,8 @@
 # GTAVI-HL2Movement
 
-Half-Life 2's player movement for GTA VI, on foot: press **F6** (or **D-pad
-Left**) and the player moves the way Source moves Gordon Freeman. Press again
-for the game's own movement. The game starts with its own.
+Half-Life 2's player for GTA VI, on foot: press **F6** (or **D-pad Left**) and
+you are in first person with no body, moving the way Source moves Gordon
+Freeman. Press again for the game's own player. The game starts with its own.
 
 What it does, as Source SDK 2013's `CGameMovement` with HL2's settings:
 
@@ -22,9 +22,7 @@ What it does, as Source SDK 2013's `CGameMovement` with HL2's settings:
 | Sprint | Shift | left stick click |
 | Walk | Alt | |
 
-It pauses itself in vehicles, in water, when climbing, ragdolling or dead.
-Goes well with [GTAVI-FPP](https://github.com/Qubovskyy/GTAVI-FPP) for the
-full HL2 view.
+It pauses itself in vehicles, in water, when ragdolling or dead.
 
 ## Install
 
@@ -40,8 +38,9 @@ API (`VILoader\gta6.dll`).
 enabled = off         ; on = HL2 movement already when the game starts
 toggle_key = 117      ; keyboard key that switches it (117 = F6); D-pad Left switches it too
 hud = on              ; speedometer in u/s at the bottom while it is on
-take_controls = on    ; switch off the game's own walking and jumping, so only this moves the player
-game_gravity = 9.81   ; the game's gravity (m/s^2), taken back in the air so Source's gravity is the one felt
+first_person = on     ; the game's first-person view while it is on
+hide_body = on        ; the player's body hidden while it is on, as in HL2
+trace_flags = -1      ; what the movement collides with (the game's shape test flags; -1 = everything)
 
 sv_friction = 4       ; Source's convars, HL2's values
 sv_stopspeed = 100
@@ -55,13 +54,20 @@ hl2_sprintspeed = 320
 
 ## How it works
 
-Every frame, on the game's thread (the `gta6` API's tick), the mod reads the
-player's velocity, runs one frame of Source's movement on it in Source units
-(1 unit = 1 inch), and gives the velocity back to the game
-(`SET_ENTITY_VELOCITY`). Collisions, slopes and stairs stay the game's. The
+The game's own walking takes no velocity from outside, so the mod moves the
+player itself, as Source moves Gordon: while it is on, the ped is held still
+and every frame, on the game's thread (the `gta6` API's tick), the mod runs one
+frame of Source's movement in Source units (1 unit = 1 inch), traces the move
+against the world with the game's rays (HL2's hull of 32 x 72 units, steps up
+to 18 units, sliding along walls) and puts the ped where the move ends. The
 movement itself is [`src/source_movement.hpp`](src/source_movement.hpp),
 checked against Source's numbers by
-[`tests/source_movement_test.cpp`](tests/source_movement_test.cpp).
+[`tests/source_movement_test.cpp`](tests/source_movement_test.cpp). First
+person is the game's own view ([`src/first_person.hpp`](src/first_person.hpp),
+the same way as [GTAVI-FPP](https://github.com/Qubovskyy/GTAVI-FPP)).
+
+If the game's rays do not work in a build, the mod does not move the player
+and says why under the speedometer and in `modsiloader.log`.
 
 ## Build
 

@@ -1,55 +1,84 @@
-// Half-Life 2 movement for GTA VI's player on foot: Source's friction, ground and air acceleration (air
-// strafing, bunny hopping), its jump and HL2's jump boost (accelerated back-hopping), with a speedometer.
-// The physics is source_movement.hpp; this file feeds it from the game and gives the velocity back.
+// Half-Life 2's player for GTA VI on foot: first person with no body, and Source's movement: friction, ground
+// and air acceleration (air strafing, bunny hopping), its jump and HL2's jump boost (accelerated back-hopping),
+// with a speedometer.
+//
+// The game's own walking does not take a velocity from outside, so the mod moves the player itself, as Source
+// moves Gordon: the ped is held still, and every frame the mod runs one frame of source_movement.hpp, traces the
+// move against the world (rays: a hull of 0.8 m by 1.83 m, steps up to 18 units) and puts the ped where it ends.
 //
 // Needs VILoader and its gta6 game API. Keys as in HL2: WASD, Space jumps, Shift sprints, Alt walks; pad: left
 // stick, A, left stick click. F6 or D-pad Left turns it on and off; the game starts with its own movement.
 // Settings: mods\hl2_movement.ini.
 //
 // Build: build.bat
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <string>
 
+#include "first_person.hpp"
 #include "gta6.hpp"
 #include "source_movement.hpp"
 
 namespace {
 
+using gta6::BOOL;
+using gta6::Vector3;
+
 // NativeDB 1.0.2.1 (ScriptHook VI, CC BY 4.0).
 constexpr uint64_t PLAYER_PED_ID = 0x6471F11FF69D8A77;            // () -> Ped
-constexpr uint64_t GET_ENTITY_SPEED_VECTOR = 0x95BE623A0D24F67E;  // (Entity, BOOL relative) -> Vector3
+constexpr uint64_t GET_ENTITY_COORDS = 0x6C660BB25792A0F9;        // (Entity, BOOL alive) -> Vector3
+constexpr uint64_t SET_ENTITY_COORDS_NO_OFFSET = 0x53E25C7ADC65CCAE;  // (Entity, Vector3, BOOL, BOOL, BOOL, float)
+constexpr uint64_t SET_ENTITY_HEADING = 0xBA3B9AE430D463F9;       // (Entity, float)
 constexpr uint64_t SET_ENTITY_VELOCITY = 0x91692E90E3664484;      // (Entity, Vector3)
+constexpr uint64_t FREEZE_ENTITY_POSITION = 0x294E68AB82610485;   // (Entity, BOOL)
+constexpr uint64_t SET_ENTITY_VISIBLE = 0x37B27ED0E86B4B03;       // (Entity, BOOL)
 constexpr uint64_t GET_GAMEPLAY_CAM_ROT = 0xA7D6A859FDAD2D4A;     // (int order) -> Vector3
-constexpr uint64_t IS_ENTITY_IN_AIR = 0xB68DFF497791C813;         // (Entity) -> BOOL
 constexpr uint64_t IS_ENTITY_DEAD = 0x18AFB44582A4E077;           // (Entity) -> BOOL
 constexpr uint64_t GET_FRAME_TIME = 0xEB31C3C7A18DFDD6;           // () -> float
 constexpr uint64_t IS_PED_IN_ANY_VEHICLE = 0xE2DA35F466854298;    // (Ped, BOOL, BOOL, BOOL) -> BOOL
 constexpr uint64_t IS_PED_SWIMMING = 0xED6A4B3D621CD89C;          // (Ped) -> BOOL
 constexpr uint64_t IS_PED_RAGDOLL = 0xA7E3A4AAB81B1688;           // (Ped) -> BOOL
-constexpr uint64_t IS_PED_CLIMBING = 0xB74019DCAC1734B0;          // (Ped) -> BOOL
 constexpr uint64_t DISABLE_CONTROL_ACTION = 0xF863094301664992;   // (int group, Hash control, BOOL)
+// A ray, answered at once; then its result: status, hit, end, normal, entity hit.
+constexpr uint64_t SHAPE_TEST_LOS_PROBE_NOW = 0x5CE1AA79C886F927;  // (Vector3, Vector3, int flags, Entity, int) -> int
+constexpr uint64_t GET_SHAPE_TEST_RESULT = 0xAEF704E212175383;     // (int, BOOL*, Vector3*, Vector3*, Any*, BOOL) -> int
 
-constexpr float METRES_PER_UNIT = 0.0254f;  // Source units are inches
-constexpr int VK_SPACE = 0x20, VK_SHIFT = 0x10, VK_MENU = 0x12, VK_GAMEPAD_A = 0xC3, VK_GAMEPAD_LS = 0xD1,
-              VK_GAMEPAD_DPAD_LEFT = 0xCD;
+constexpr float M = 0.0254f;          // metres per Source unit (an inch)
+constexpr float RADIUS = 16 * M;      // HL2's hull: 32 x 32 x 72 units
+constexpr float HEIGHT = 72 * M;
+constexpr float STEP = 18 * M;        // sv_stepsize
+constexpr float NON_JUMP_VELOCITY = 140;  // faster up than this and the player is not on the ground
+constexpr float MIN_FLOOR = 0.7f;     // a floor's normal points at least this much up
+
+constexpr int VK_SPACE = 0x20, VK_SHIFT = 0x10, VK_MENU = 0x12, PAD_A = 0xC3, PAD_LS = 0xD1, PAD_DPAD_LEFT = 0xCD;
 
 source::Settings settings;
 std::atomic<bool> enabled{false};
 std::atomic<bool> jump_pressed{false};  // set by a new press of the jump key, used by the next tick
 uint32_t toggle_key = 0x75;             // F6
-bool hud = true, take_controls = true;
-float game_gravity = 9.81f;             // what the game adds between our frames, taken back in the air
-float airborne_for = 0;                 // seconds left in which the player counts as in the air after a jump
+bool hud = true, use_first_person = true, hide_body = true, have_first_person = false;
+int trace_flags = -1;
+
+// The player as the mod moves them: feet in the world (metres), velocity in units/s.
+bool held = false;        // the ped is ours: frozen, moved by us
+Vector3 feet{};
+float root_above_feet = 1.0f;  // GET_ENTITY_COORDS' point above the feet
+source::Vec3 vel{};
+bool on_ground = true;
+gta6::Ped held_ped{};
+std::string problem;  // shown under the speedometer when the mod cannot move the player
 
 float axis(int positive, int negative) { return (vi::key_down(positive) ? 1.0f : 0.0f) - (vi::key_down(negative) ? 1.0f : 0.0f); }
 
 void load_settings() {
     enabled = vi::config("enabled", 0) != 0;
     hud = vi::config("hud", 1) != 0;
-    take_controls = vi::config("take_controls", 1) != 0;
+    use_first_person = vi::config("first_person", 1) != 0;
+    hide_body = vi::config("hide_body", 1) != 0;
+    trace_flags = static_cast<int>(vi::config("trace_flags", -1));
     toggle_key = static_cast<uint32_t>(vi::config("toggle_key", 0x75));
-    game_gravity = static_cast<float>(vi::config("game_gravity", 9.81));
     auto set = [](const char* key, float& v) { v = static_cast<float>(vi::config(key, v)); };
     set("sv_friction", settings.friction);
     set("sv_stopspeed", settings.stopspeed);
@@ -61,10 +90,144 @@ void load_settings() {
     set("hl2_sprintspeed", settings.sprint_speed);
 }
 
-void speedometer(float speed, bool active) {
+// --- traces ---
+
+struct Trace {
+    bool hit = false;
+    float fraction = 1;  // how far along the ray it hit
+    Vector3 end{}, normal{};
+    int status = 0;
+};
+
+Vector3 add(Vector3 a, float x, float y, float z) { return Vector3{a.x + x, a.y + y, a.z + z}; }
+
+Trace trace(gta6::Ped me, Vector3 from, Vector3 to) {
+    Trace t;
+    int handle = gta6::invoke<int>(SHAPE_TEST_LOS_PROBE_NOW, from, to, trace_flags, me, 7);
+    BOOL hit = 0;
+    alignas(16) Vector3 end{}, normal{};
+    alignas(16) uint64_t entity[4] = {};
+    t.status = gta6::invoke<int>(GET_SHAPE_TEST_RESULT, handle, &hit, &end, &normal, entity, BOOL{0});
+    if (!hit) return t;
+    float dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
+    float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+    float ex = end.x - from.x, ey = end.y - from.y, ez = end.z - from.z;
+    t.hit = true;
+    t.fraction = len > 0 ? std::sqrt(ex * ex + ey * ey + ez * ez) / len : 0;
+    t.end = end;
+    t.normal = normal;
+    return t;
+}
+
+// The ground under the feet, looking from `above` down to `below` metres around them.
+Trace ground(gta6::Ped me, Vector3 at, float above, float below) {
+    return trace(me, add(at, 0, 0, above), add(at, 0, 0, -below));
+}
+
+// --- taking the ped and giving it back ---
+
+void release(gta6::Ped me, bool keep_speed) {
+    if (!held) return;
+    held = false;
+    gta6::invoke(FREEZE_ENTITY_POSITION, me, BOOL{0});
+    gta6::invoke(SET_ENTITY_VISIBLE, me, BOOL{1});
+    if (keep_speed) gta6::invoke(SET_ENTITY_VELOCITY, me, Vector3{vel.x * M, vel.y * M, vel.z * M});
+}
+
+// Takes the ped where it stands; false (and `problem` says why) if the world cannot be traced.
+bool take(gta6::Ped me) {
+    Vector3 root = gta6::invoke<Vector3>(GET_ENTITY_COORDS, me, BOOL{0});
+    Trace down = ground(me, root, 0.2f, 3.0f);
+    char line[200];
+    std::snprintf(line, sizeof line, "take: at %.2f %.2f %.2f, ground ray status %d hit %d at z %.2f normal z %.2f",
+                  root.x, root.y, root.z, down.status, down.hit ? 1 : 0, down.end.z, down.normal.z);
+    vi::log(line);
+    if (!down.hit) {
+        problem = "the game's rays find no ground under the player (see viloader.log)";
+        return false;
+    }
+    problem.clear();
+    root_above_feet = root.z - down.end.z;
+    if (root_above_feet < 0.2f || root_above_feet > 2.0f) root_above_feet = 1.0f;
+    feet = Vector3{root.x, root.y, down.end.z};
+    vel = {};
+    on_ground = true;
+    held = true;
+    held_ped = me;
+    gta6::invoke(FREEZE_ENTITY_POSITION, me, BOOL{1});
+    return true;
+}
+
+// --- one frame of Source's movement against the world ---
+
+// CGameMovement::TryPlayerMove, on the horizontal: up to four bumps, each sliding along what it hit.
+void slide(gta6::Ped me, float dt) {
+    float dx = vel.x * M * dt, dy = vel.y * M * dt;
+    for (int bump = 0; bump < 4; ++bump) {
+        float len = std::sqrt(dx * dx + dy * dy);
+        if (len < 1e-5f) return;
+        float ux = dx / len, uy = dy / len, reach = len + RADIUS;
+        float best = 1;
+        Vector3 normal{};
+        for (float h : {STEP + 0.05f, HEIGHT * 0.5f, HEIGHT - 0.1f}) {
+            Vector3 from = add(feet, 0, 0, h);
+            Trace t = trace(me, from, add(from, ux * reach, uy * reach, 0));
+            if (!t.hit) continue;
+            float f = (t.fraction * reach - RADIUS) / len;
+            if (f < 0) f = 0;
+            if (f < best) best = f, normal = t.normal;
+        }
+        feet = add(feet, dx * best, dy * best, 0);
+        if (best >= 1) return;
+        // ClipVelocity on the wall's horizontal normal.
+        float nl = std::sqrt(normal.x * normal.x + normal.y * normal.y);
+        if (nl < 1e-4f) return;
+        float nx = normal.x / nl, ny = normal.y / nl;
+        dx *= 1 - best, dy *= 1 - best;
+        float into = dx * nx + dy * ny;
+        dx -= nx * into, dy -= ny * into;
+        float vin = vel.x * nx + vel.y * ny;
+        if (vin < 0) vel.x -= nx * vin, vel.y -= ny * vin;
+    }
+}
+
+void move(gta6::Ped me, const source::Input& in, float dt) {
+    float yaw = gta6::invoke<Vector3>(GET_GAMEPLAY_CAM_ROT, 2).z;
+    source::move(vel, on_ground, yaw, in, dt, settings);
+    slide(me, dt);
+
+    float dz = vel.z * M * dt;
+    float was_z = feet.z;
+    if (dz > 0) {  // the head against a ceiling
+        Vector3 head = add(feet, 0, 0, HEIGHT - 0.05f);
+        Trace t = trace(me, head, add(head, 0, 0, dz + 0.05f));
+        if (t.hit) dz = std::max(0.0f, t.fraction * (dz + 0.05f) - 0.05f), vel.z = 0;
+    }
+    if (!on_ground) feet.z += dz;
+
+    // CategorizePosition and StayOnGround: a floor within a step below (or under the fall) holds the feet.
+    float top = std::max(was_z, feet.z) - feet.z + STEP + 0.05f;
+    float below = on_ground ? STEP : 0.02f;
+    Trace t = ground(me, feet, top, below);
+    if (t.hit && t.normal.z >= MIN_FLOOR && vel.z <= NON_JUMP_VELOCITY) {
+        feet.z = t.end.z;
+        on_ground = true;
+        if (vel.z < 0) vel.z = 0;
+    } else {
+        on_ground = false;
+    }
+
+    gta6::invoke(SET_ENTITY_COORDS_NO_OFFSET, me, add(feet, 0, 0, root_above_feet), BOOL{1}, BOOL{1}, BOOL{1}, 0.0f);
+    gta6::invoke(SET_ENTITY_HEADING, me, yaw);
+}
+
+// --- the frame ---
+
+void speedometer(float speed, const char* note) {
     if (!hud) return;
-    char text[64];
-    std::snprintf(text, sizeof text, active ? "%.0f u/s" : "%.0f u/s  (HL2 movement paused)", speed);
+    char text[160];
+    if (note && *note) std::snprintf(text, sizeof text, "%.0f u/s  (%s)", speed, note);
+    else std::snprintf(text, sizeof text, "%.0f u/s", speed);
     float fill = speed / settings.sprint_speed;
     if (fill > 2) fill = 2;
     vi::Draw()
@@ -73,31 +236,49 @@ void speedometer(float speed, bool active) {
         .text(0.43f, 0.903f, 0.026f, 0xFFFFD040, text);
 }
 
+bool was_enabled = false;
+
 void tick() {
-    if (!enabled) {
-        vi::Draw clear;
-        return;
-    }
-    bool jump = jump_pressed.exchange(false);
     gta6::Ped me = gta6::invoke<gta6::Ped>(PLAYER_PED_ID);
-    gta6::Vector3 measured = gta6::invoke<gta6::Vector3>(GET_ENTITY_SPEED_VECTOR, me, gta6::BOOL{0});
-    float speed = std::sqrt(measured.x * measured.x + measured.y * measured.y) / METRES_PER_UNIT;
-    bool active = me.valid() && !gta6::invoke<gta6::BOOL>(IS_ENTITY_DEAD, me) &&
-                  !gta6::invoke<gta6::BOOL>(IS_PED_IN_ANY_VEHICLE, me, gta6::BOOL{0}, gta6::BOOL{0}, gta6::BOOL{0}) &&
-                  !gta6::invoke<gta6::BOOL>(IS_PED_SWIMMING, me) && !gta6::invoke<gta6::BOOL>(IS_PED_RAGDOLL, me) &&
-                  !gta6::invoke<gta6::BOOL>(IS_PED_CLIMBING, me);
-    speedometer(speed, active);
-    if (!active) {
-        airborne_for = 0;
+    if (held && me != held_ped) held = false;  // a new player ped (death, a switch): the old one is not ours
+    if (!enabled) {
+        if (was_enabled) {
+            release(me, true);
+            if (have_first_person) first_person::keep(false);
+            vi::Draw clear;
+            vi::log("off");
+        }
+        was_enabled = false;
         return;
     }
-    if (take_controls) {  // the game's own walking and jumping off, so only this moves the player
-        for (const char* control : {"INPUT_JUMP", "INPUT_SPRINT", "INPUT_MOVE_LR", "INPUT_MOVE_UD"})
-            gta6::invoke(DISABLE_CONTROL_ACTION, 0, gta6::joaat(control), gta6::BOOL{1});
+    if (!was_enabled) {
+        vi::log("on");
+        problem.clear();
     }
+    was_enabled = true;
+    bool jump = jump_pressed.exchange(false);
+    if (have_first_person) first_person::keep(use_first_person);
+
+    bool active = me.valid() && !gta6::invoke<BOOL>(IS_ENTITY_DEAD, me) &&
+                  !gta6::invoke<BOOL>(IS_PED_IN_ANY_VEHICLE, me, BOOL{0}, BOOL{0}, BOOL{0}) &&
+                  !gta6::invoke<BOOL>(IS_PED_SWIMMING, me) && !gta6::invoke<BOOL>(IS_PED_RAGDOLL, me);
+    if (!active) {
+        release(me, false);
+        speedometer(0, "paused");
+        return;
+    }
+    if (hide_body) gta6::invoke(SET_ENTITY_VISIBLE, me, BOOL{0});
+    for (const char* control : {"INPUT_JUMP", "INPUT_SPRINT", "INPUT_MOVE_LR", "INPUT_MOVE_UD", "INPUT_COVER"})
+        gta6::invoke(DISABLE_CONTROL_ACTION, 0, gta6::joaat(control), BOOL{1});
+    if (!held && problem.empty() && !take(me)) vi::log("cannot move the player: " + problem);
+    if (!held) {
+        speedometer(0, problem.c_str());
+        return;
+    }
+
     float dt = gta6::invoke<float>(GET_FRAME_TIME);
     if (!(dt > 0)) return;
-    if (dt > 0.1f) dt = 0.1f;
+    if (dt > 0.05f) dt = 0.05f;
 
     source::Input in;
     in.forward = axis('W', 'S');
@@ -108,19 +289,10 @@ void tick() {
         if (in.side == 0) in.side = stick(pad->thumb_lx);
     }
     in.jump = jump;
-    in.sprint = vi::key_down(VK_SHIFT) || vi::key_down(VK_GAMEPAD_LS);
+    in.sprint = vi::key_down(VK_SHIFT) || vi::key_down(PAD_LS);
     in.walk = vi::key_down(VK_MENU);
-
-    airborne_for = airborne_for > dt ? airborne_for - dt : 0;
-    bool on_ground = airborne_for == 0 && !gta6::invoke<gta6::BOOL>(IS_ENTITY_IN_AIR, me);
-    source::Vec3 v{measured.x / METRES_PER_UNIT, measured.y / METRES_PER_UNIT,
-                   (measured.z + (on_ground ? 0 : game_gravity * dt)) / METRES_PER_UNIT};
-    float yaw = gta6::invoke<gta6::Vector3>(GET_GAMEPLAY_CAM_ROT, 2).z;
-    if (source::move(v, on_ground, yaw, in, dt, settings)) airborne_for = 0.15f;  // until the game sees the jump
-
-    // On the ground the game keeps its own vertical speed (slopes, stairs).
-    gta6::Vector3 out{v.x * METRES_PER_UNIT, v.y * METRES_PER_UNIT, on_ground ? measured.z : v.z * METRES_PER_UNIT};
-    gta6::invoke(SET_ENTITY_VELOCITY, me, out);
+    move(me, in, dt);
+    speedometer(source::length2d(vel), nullptr);
 }
 
 }  // namespace
@@ -128,10 +300,12 @@ void tick() {
 VI_EXPORT int vi_mod_init(const ViApi* api) {
     if (!vi::init(api)) return 1;
     load_settings();
+    have_first_person = first_person::init();
+    if (!have_first_person) vi::log("the first-person view was not found in this build: HL2 movement stays in the game's view");
     vi::on_key([](uint32_t vk, bool down) {
         if (!down) return;
-        if (vk == VK_SPACE || vk == VK_GAMEPAD_A) jump_pressed = true;
-        if (vk == toggle_key || vk == VK_GAMEPAD_DPAD_LEFT) enabled = !enabled;
+        if (vk == VK_SPACE || vk == PAD_A) jump_pressed = true;
+        if (vk == toggle_key || vk == PAD_DPAD_LEFT) enabled = !enabled;
     });
     return 0;
 }
@@ -139,7 +313,6 @@ VI_EXPORT int vi_mod_init(const ViApi* api) {
 VI_EXPORT void vi_mod_ready(const ViApi*) {
     if (!gta6::init()) {
         vi::log("the gta6 mod is not loaded: HL2 movement cannot run");
-        vi::notify("HL2 movement: gta6.dll missing or not working", 10.0f);
         return;
     }
     gta6::on_tick(tick);
