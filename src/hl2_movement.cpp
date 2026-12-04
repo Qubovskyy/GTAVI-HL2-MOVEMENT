@@ -40,7 +40,6 @@ R call(const char* name, uint64_t hash, const A&... a) {
 constexpr uint64_t PLAYER_PED_ID = 0x6471F11FF69D8A77;            // () -> Ped
 constexpr uint64_t GET_ENTITY_COORDS = 0x6C660BB25792A0F9;        // (Entity, BOOL alive) -> Vector3
 constexpr uint64_t SET_ENTITY_COORDS = 0xF9F5FD94F97BC258;        // (Entity, Vector3, BOOL, BOOL, BOOL, BOOL clear, float)
-constexpr uint64_t SET_ENTITY_HEADING = 0xBA3B9AE430D463F9;       // (Entity, float)
 constexpr uint64_t SET_ENTITY_VELOCITY = 0x91692E90E3664484;      // (Entity, Vector3)
 constexpr uint64_t FREEZE_ENTITY_POSITION = 0x294E68AB82610485;   // (Entity, BOOL)
 constexpr uint64_t SET_ENTITY_VISIBLE = 0x37B27ED0E86B4B03;       // (Entity, BOOL)
@@ -237,7 +236,6 @@ void move(gta6::Ped me, const source::Input& in, float dt) {
 
     call(NATIVE(SET_ENTITY_COORDS), me, add(feet, 0, 0, root_above_feet + z_fix), BOOL{0}, BOOL{0}, BOOL{0}, BOOL{0}, 0.0f);
     placed = true;
-    call(NATIVE(SET_ENTITY_HEADING), me, yaw);
 }
 
 // --- the frame ---
