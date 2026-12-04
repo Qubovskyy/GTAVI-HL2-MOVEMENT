@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <set>
 #include <string>
 
 #include "first_person.hpp"
@@ -26,10 +27,19 @@ namespace {
 using gta6::BOOL;
 using gta6::Vector3;
 
+// Each native's first call goes to the log first, so a crash in one shows which.
+std::set<const char*> called;
+template <typename R = void, typename... A>
+R call(const char* name, uint64_t hash, const A&... a) {
+    if (called.insert(name).second) vi::log(std::string("first call: ") + name);
+    return gta6::invoke<R>(hash, a...);
+}
+#define NATIVE(name) #name, name
+
 // NativeDB 1.0.2.1 (ScriptHook VI, CC BY 4.0).
 constexpr uint64_t PLAYER_PED_ID = 0x6471F11FF69D8A77;            // () -> Ped
 constexpr uint64_t GET_ENTITY_COORDS = 0x6C660BB25792A0F9;        // (Entity, BOOL alive) -> Vector3
-constexpr uint64_t SET_ENTITY_COORDS_NO_OFFSET = 0x53E25C7ADC65CCAE;  // (Entity, Vector3, BOOL, BOOL, BOOL, float)
+constexpr uint64_t SET_ENTITY_COORDS = 0xF9F5FD94F97BC258;        // (Entity, Vector3, BOOL, BOOL, BOOL, BOOL clear, float)
 constexpr uint64_t SET_ENTITY_HEADING = 0xBA3B9AE430D463F9;       // (Entity, float)
 constexpr uint64_t SET_ENTITY_VELOCITY = 0x91692E90E3664484;      // (Entity, Vector3)
 constexpr uint64_t FREEZE_ENTITY_POSITION = 0x294E68AB82610485;   // (Entity, BOOL)
@@ -65,6 +75,8 @@ int trace_flags = -1;
 bool held = false;        // the ped is ours: frozen, moved by us
 Vector3 feet{};
 float root_above_feet = 1.0f;  // GET_ENTITY_COORDS' point above the feet
+float z_fix = 0;               // what SET_ENTITY_COORDS adds to the height it is given, measured and taken back
+bool placed = false;           // the ped was placed last frame (at feet + root_above_feet)
 source::Vec3 vel{};
 bool on_ground = true;
 gta6::Ped held_ped{};
@@ -103,11 +115,11 @@ Vector3 add(Vector3 a, float x, float y, float z) { return Vector3{a.x + x, a.y 
 
 Trace trace(gta6::Ped me, Vector3 from, Vector3 to) {
     Trace t;
-    int handle = gta6::invoke<int>(SHAPE_TEST_LOS_PROBE_NOW, from, to, trace_flags, me, 7);
+    int handle = call<int>(NATIVE(SHAPE_TEST_LOS_PROBE_NOW), from, to, trace_flags, me, 7);
     BOOL hit = 0;
     alignas(16) Vector3 end{}, normal{};
     alignas(16) uint64_t entity[4] = {};
-    t.status = gta6::invoke<int>(GET_SHAPE_TEST_RESULT, handle, &hit, &end, &normal, entity, BOOL{0});
+    t.status = call<int>(NATIVE(GET_SHAPE_TEST_RESULT), handle, &hit, &end, &normal, entity, BOOL{0});
     if (!hit) return t;
     float dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
     float len = std::sqrt(dx * dx + dy * dy + dz * dz);
@@ -129,14 +141,14 @@ Trace ground(gta6::Ped me, Vector3 at, float above, float below) {
 void release(gta6::Ped me, bool keep_speed) {
     if (!held) return;
     held = false;
-    gta6::invoke(FREEZE_ENTITY_POSITION, me, BOOL{0});
-    gta6::invoke(SET_ENTITY_VISIBLE, me, BOOL{1});
-    if (keep_speed) gta6::invoke(SET_ENTITY_VELOCITY, me, Vector3{vel.x * M, vel.y * M, vel.z * M});
+    call(NATIVE(FREEZE_ENTITY_POSITION), me, BOOL{0});
+    call(NATIVE(SET_ENTITY_VISIBLE), me, BOOL{1});
+    if (keep_speed) call(NATIVE(SET_ENTITY_VELOCITY), me, Vector3{vel.x * M, vel.y * M, vel.z * M});
 }
 
 // Takes the ped where it stands; false (and `problem` says why) if the world cannot be traced.
 bool take(gta6::Ped me) {
-    Vector3 root = gta6::invoke<Vector3>(GET_ENTITY_COORDS, me, BOOL{0});
+    Vector3 root = call<Vector3>(NATIVE(GET_ENTITY_COORDS), me, BOOL{0});
     Trace down = ground(me, root, 0.2f, 3.0f);
     char line[200];
     std::snprintf(line, sizeof line, "take: at %.2f %.2f %.2f, ground ray status %d hit %d at z %.2f normal z %.2f",
@@ -152,9 +164,10 @@ bool take(gta6::Ped me) {
     feet = Vector3{root.x, root.y, down.end.z};
     vel = {};
     on_ground = true;
+    placed = false;
     held = true;
     held_ped = me;
-    gta6::invoke(FREEZE_ENTITY_POSITION, me, BOOL{1});
+    call(NATIVE(FREEZE_ENTITY_POSITION), me, BOOL{1});
     return true;
 }
 
@@ -192,7 +205,12 @@ void slide(gta6::Ped me, float dt) {
 }
 
 void move(gta6::Ped me, const source::Input& in, float dt) {
-    float yaw = gta6::invoke<Vector3>(GET_GAMEPLAY_CAM_ROT, 2).z;
+    if (placed) {  // where last frame's placing put the ped, against where it was asked to
+        Vector3 at = call<Vector3>(NATIVE(GET_ENTITY_COORDS), me, BOOL{0});
+        float off = at.z - (feet.z + root_above_feet);
+        if (std::fabs(off) < 2) z_fix = std::max(-2.0f, std::min(2.0f, z_fix - off));
+    }
+    float yaw = call<Vector3>(NATIVE(GET_GAMEPLAY_CAM_ROT), 2).z;
     source::move(vel, on_ground, yaw, in, dt, settings);
     slide(me, dt);
 
@@ -217,8 +235,9 @@ void move(gta6::Ped me, const source::Input& in, float dt) {
         on_ground = false;
     }
 
-    gta6::invoke(SET_ENTITY_COORDS_NO_OFFSET, me, add(feet, 0, 0, root_above_feet), BOOL{1}, BOOL{1}, BOOL{1}, 0.0f);
-    gta6::invoke(SET_ENTITY_HEADING, me, yaw);
+    call(NATIVE(SET_ENTITY_COORDS), me, add(feet, 0, 0, root_above_feet + z_fix), BOOL{0}, BOOL{0}, BOOL{0}, BOOL{0}, 0.0f);
+    placed = true;
+    call(NATIVE(SET_ENTITY_HEADING), me, yaw);
 }
 
 // --- the frame ---
@@ -259,17 +278,17 @@ void tick() {
     bool jump = jump_pressed.exchange(false);
     if (have_first_person) first_person::keep(use_first_person);
 
-    bool active = me.valid() && !gta6::invoke<BOOL>(IS_ENTITY_DEAD, me) &&
-                  !gta6::invoke<BOOL>(IS_PED_IN_ANY_VEHICLE, me, BOOL{0}, BOOL{0}, BOOL{0}) &&
-                  !gta6::invoke<BOOL>(IS_PED_SWIMMING, me) && !gta6::invoke<BOOL>(IS_PED_RAGDOLL, me);
+    bool active = me.valid() && !call<BOOL>(NATIVE(IS_ENTITY_DEAD), me) &&
+                  !call<BOOL>(NATIVE(IS_PED_IN_ANY_VEHICLE), me, BOOL{0}, BOOL{0}, BOOL{0}) &&
+                  !call<BOOL>(NATIVE(IS_PED_SWIMMING), me) && !call<BOOL>(NATIVE(IS_PED_RAGDOLL), me);
     if (!active) {
         release(me, false);
         speedometer(0, "paused");
         return;
     }
-    if (hide_body) gta6::invoke(SET_ENTITY_VISIBLE, me, BOOL{0});
+    if (hide_body) call(NATIVE(SET_ENTITY_VISIBLE), me, BOOL{0});
     for (const char* control : {"INPUT_JUMP", "INPUT_SPRINT", "INPUT_MOVE_LR", "INPUT_MOVE_UD", "INPUT_COVER"})
-        gta6::invoke(DISABLE_CONTROL_ACTION, 0, gta6::joaat(control), BOOL{1});
+        call(NATIVE(DISABLE_CONTROL_ACTION), 0, gta6::joaat(control), BOOL{1});
     if (!held && problem.empty() && !take(me)) vi::log("cannot move the player: " + problem);
     if (!held) {
         speedometer(0, problem.c_str());
