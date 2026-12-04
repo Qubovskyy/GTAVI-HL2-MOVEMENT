@@ -546,8 +546,11 @@ void tick() {
         return;
     }
     if (hide_body && problem.empty()) call(NATIVE(SET_ENTITY_VISIBLE), me, BOOL{0});
-    for (const char* control : {"INPUT_JUMP", "INPUT_SPRINT", "INPUT_MOVE_LR", "INPUT_MOVE_UD", "INPUT_COVER", "INPUT_DUCK", "INPUT_LOOK_LR", "INPUT_LOOK_UD"})
+    for (const char* control : {"INPUT_JUMP", "INPUT_SPRINT", "INPUT_MOVE_LR", "INPUT_MOVE_UD", "INPUT_COVER", "INPUT_DUCK"})
         call(NATIVE(DISABLE_CONTROL_ACTION), 0, gta6::joaat(control), BOOL{1});
+    if (cam)  // the game's camera turns only while it is the one shown
+        for (const char* control : {"INPUT_LOOK_LR", "INPUT_LOOK_UD"})
+            call(NATIVE(DISABLE_CONTROL_ACTION), 0, gta6::joaat(control), BOOL{1});
     if (!held && problem.empty() && !take(me)) vi::log("cannot move the player: " + problem);
     if (!held) {
         speedometer(0, problem.c_str());
