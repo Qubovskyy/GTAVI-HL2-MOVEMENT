@@ -99,7 +99,9 @@ constexpr uint64_t IS_PED_RAGDOLL = 0xA7E3A4AAB81B1688;           // (Ped) -> BO
 constexpr uint64_t DISABLE_CONTROL_ACTION = 0xF863094301664992;   // (int group, Hash control, BOOL)
 // A ray, answered at once; then its result: status, hit, end, normal, entity hit.
 constexpr uint64_t SHAPE_TEST_LOS_PROBE_NOW = 0x5CE1AA79C886F927;  // (Vector3, Vector3, int flags, Entity, int) -> int
-constexpr uint64_t GET_SHAPE_TEST_RESULT = 0xAEF704E212175383;     // (int, BOOL*, Vector3*, Vector3*, Any*, BOOL) -> int
+constexpr uint64_t GET_SHAPE_TEST_RESULT = 0xAEF704E212175383;     // (int, BOOL*, Vector3*, Vector3*, Any*, ?) -> int
+constexpr uint64_t GET_FINAL_RENDERED_CAM_ROT = 0x7A22D9359FD97A42;  // (int order) -> Vector3
+constexpr uint64_t GET_ENTITY_FORWARD_VECTOR = 0xA44F6468DBED263F;   // (Entity) -> Vector3
 
 constexpr float M = 0.0254f;          // metres per Source unit (an inch)
 constexpr float RADIUS = 16 * M;      // HL2's hull: 32 x 32 x 72 units
@@ -164,10 +166,14 @@ Vector3 add(Vector3 a, float x, float y, float z) { return Vector3{a.x + x, a.y 
 Trace trace(gta6::Ped me, Vector3 from, Vector3 to) {
     Trace t;
     int handle = call<int>(NATIVE(SHAPE_TEST_LOS_PROBE_NOW), from, to, trace_flags, me, 7);
+    if (handle == 0) return t;
+    // The database calls the last argument a BOOL, but the game writes through it when a ray hits an entity
+    // (it crashed on 0): room for whatever it writes.
+    alignas(16) uint64_t extra[16] = {};
     BOOL hit = 0;
     alignas(16) Vector3 end{}, normal{};
     alignas(16) uint64_t entity[4] = {};
-    t.status = call<int>(NATIVE(GET_SHAPE_TEST_RESULT), handle, &hit, &end, &normal, entity, BOOL{0});
+    t.status = call<int>(NATIVE(GET_SHAPE_TEST_RESULT), handle, &hit, &end, &normal, entity, extra);
     if (!hit) return t;
     float dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
     float len = std::sqrt(dx * dx + dy * dy + dz * dz);
@@ -221,6 +227,15 @@ bool take(gta6::Ped me) {
 
 // --- one frame of Source's movement against the world ---
 
+// Where the player looks, as a GTA heading (0 = +y, counter-clockwise). GET_GAMEPLAY_CAM_ROT gives 0 in this
+// build; in first person the game turns the ped with the mouse, so the ped's forward vector is the view.
+float last_yaw = 0;
+float view_yaw(gta6::Ped me) {
+    Vector3 f = call<Vector3>(NATIVE(GET_ENTITY_FORWARD_VECTOR), me);
+    if (f.x * f.x + f.y * f.y > 0.25f) last_yaw = std::atan2(-f.x, f.y) * 57.29578f;
+    return last_yaw;
+}
+
 // CGameMovement::TryPlayerMove, on the horizontal: up to four bumps, each sliding along what it hit.
 void slide(gta6::Ped me, float dt) {
     float dx = vel.x * M * dt, dy = vel.y * M * dt;
@@ -258,7 +273,7 @@ void move(gta6::Ped me, const source::Input& in, float dt) {
         float off = at.z - (feet.z + root_above_feet);
         if (std::fabs(off) < 2) z_fix = std::max(-2.0f, std::min(2.0f, z_fix - off));
     }
-    float yaw = call<Vector3>(NATIVE(GET_GAMEPLAY_CAM_ROT), 2).z;
+    float yaw = view_yaw(me);
     source::move(vel, on_ground, yaw, in, dt, settings);
     slide(me, dt);
 
@@ -353,6 +368,12 @@ void tick() {
         return;
     }
 
+    if (!works("SHAPE_TEST_LOS_PROBE_NOW") || !works("GET_SHAPE_TEST_RESULT")) {
+        problem = "the game's rays crashed (see viloader.log)";
+        release(me, false);
+        speedometer(0, problem.c_str());
+        return;
+    }
     float dt = gta6::invoke<float>(GET_FRAME_TIME);
     if (!(dt > 0)) return;
     if (dt > 0.05f) dt = 0.05f;
@@ -374,8 +395,11 @@ void tick() {
         since_report = 0;
         char line[200];
         std::snprintf(line, sizeof line, "input fwd %.2f side %.2f jump %d | cam yaw %.0f | feet %.1f %.1f %.1f | %.0f u/s %s",
-                      in.forward, in.side, in.jump ? 1 : 0, call<Vector3>(NATIVE(GET_GAMEPLAY_CAM_ROT), 2).z, feet.x,
+                      in.forward, in.side, in.jump ? 1 : 0, last_yaw, feet.x,
                       feet.y, feet.z, source::length2d(vel), on_ground ? "ground" : "air");
+        vi::log(line);
+        Vector3 g = call<Vector3>(NATIVE(GET_GAMEPLAY_CAM_ROT), 2), r = call<Vector3>(NATIVE(GET_FINAL_RENDERED_CAM_ROT), 2);
+        std::snprintf(line, sizeof line, "  cam rot gameplay %.0f %.0f %.0f, rendered %.0f %.0f %.0f", g.x, g.y, g.z, r.x, r.y, r.z);
         vi::log(line);
     }
     speedometer(source::length2d(vel), nullptr);
