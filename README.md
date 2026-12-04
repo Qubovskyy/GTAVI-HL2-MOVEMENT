@@ -41,7 +41,7 @@ hud = on              ; speedometer in u/s at the bottom while it is on
 first_person = on     ; the game's first-person view while it is on
 hide_body = on        ; the player's body hidden while it is on, as in HL2
 freeze = off          ; hold the player with the game's freeze (on: steadier, but in first person the mouse cannot turn)
-trace_flags = -1      ; what the movement collides with (the game's shape test flags; -1 = everything)
+trace_flags = 1       ; what the movement collides with (the game's shape test flags: 1 = the map; entities crash the game's ray result)
 
 sv_friction = 4       ; Source's convars, HL2's values
 sv_stopspeed = 100

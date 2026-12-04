@@ -99,9 +99,7 @@ constexpr uint64_t IS_PED_RAGDOLL = 0xA7E3A4AAB81B1688;           // (Ped) -> BO
 constexpr uint64_t DISABLE_CONTROL_ACTION = 0xF863094301664992;   // (int group, Hash control, BOOL)
 // A ray, answered at once; then its result: status, hit, end, normal, entity hit.
 constexpr uint64_t SHAPE_TEST_LOS_PROBE_NOW = 0x5CE1AA79C886F927;  // (Vector3, Vector3, int flags, Entity, int) -> int
-constexpr uint64_t GET_SHAPE_TEST_RESULT = 0xAEF704E212175383;     // (int, BOOL*, Vector3*, Vector3*, Any*, ?) -> int
-constexpr uint64_t GET_FINAL_RENDERED_CAM_ROT = 0x7A22D9359FD97A42;  // (int order) -> Vector3
-constexpr uint64_t GET_ENTITY_FORWARD_VECTOR = 0xA44F6468DBED263F;   // (Entity) -> Vector3
+constexpr uint64_t GET_SHAPE_TEST_RESULT = 0xAEF704E212175383;     // (int, BOOL*, Vector3*, Vector3*, Entity*, BOOL) -> int
 
 constexpr float M = 0.0254f;          // metres per Source unit (an inch)
 constexpr float RADIUS = 16 * M;      // HL2's hull: 32 x 32 x 72 units
@@ -118,14 +116,13 @@ std::atomic<bool> jump_pressed{false};  // set by a new press of the jump key, u
 uint32_t toggle_key = 0x75;             // F6
 bool hud = true, use_first_person = true, hide_body = true, have_first_person = false;
 bool freeze = false;  // hold the ped with FREEZE_ENTITY_POSITION (off: the game turns it with the mouse in first person)
-int trace_flags = -1;
+int trace_flags = 1;  // map only: a ray that hits an entity crashes in GET_SHAPE_TEST_RESULT (it makes the entity a script handle)
 
 // The player as the mod moves them: feet in the world (metres), velocity in units/s.
 bool held = false;        // the ped is ours: frozen, moved by us
 Vector3 feet{};
 float root_above_feet = 1.0f;  // GET_ENTITY_COORDS' point above the feet
-float z_fix = 0;               // what SET_ENTITY_COORDS adds to the height it is given, measured and taken back
-bool placed = false;           // the ped was placed last frame (at feet + root_above_feet)
+
 source::Vec3 vel{};
 bool on_ground = true;
 gta6::Ped held_ped{};
@@ -139,7 +136,7 @@ void load_settings() {
     use_first_person = vi::config("first_person", 1) != 0;
     hide_body = vi::config("hide_body", 1) != 0;
     freeze = vi::config("freeze", 0) != 0;
-    trace_flags = static_cast<int>(vi::config("trace_flags", -1));
+    trace_flags = static_cast<int>(vi::config("trace_flags", 1));
     toggle_key = static_cast<uint32_t>(vi::config("toggle_key", 0x75));
     auto set = [](const char* key, float& v) { v = static_cast<float>(vi::config(key, v)); };
     set("sv_friction", settings.friction);
@@ -167,13 +164,11 @@ Trace trace(gta6::Ped me, Vector3 from, Vector3 to) {
     Trace t;
     int handle = call<int>(NATIVE(SHAPE_TEST_LOS_PROBE_NOW), from, to, trace_flags, me, 7);
     if (handle == 0) return t;
-    // The database calls the last argument a BOOL, but the game writes through it when a ray hits an entity
-    // (it crashed on 0): room for whatever it writes.
-    alignas(16) uint64_t extra[16] = {};
+
     BOOL hit = 0;
     alignas(16) Vector3 end{}, normal{};
     alignas(16) uint64_t entity[4] = {};
-    t.status = call<int>(NATIVE(GET_SHAPE_TEST_RESULT), handle, &hit, &end, &normal, entity, extra);
+    t.status = call<int>(NATIVE(GET_SHAPE_TEST_RESULT), handle, &hit, &end, &normal, entity, BOOL{0});
     if (!hit) return t;
     float dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
     float len = std::sqrt(dx * dx + dy * dy + dz * dz);
@@ -218,7 +213,6 @@ bool take(gta6::Ped me) {
     feet = Vector3{root.x, root.y, down.end.z};
     vel = {};
     on_ground = true;
-    placed = false;
     held = true;
     held_ped = me;
     if (freeze) call(NATIVE(FREEZE_ENTITY_POSITION), me, BOOL{1});
@@ -227,12 +221,11 @@ bool take(gta6::Ped me) {
 
 // --- one frame of Source's movement against the world ---
 
-// Where the player looks, as a GTA heading (0 = +y, counter-clockwise). GET_GAMEPLAY_CAM_ROT gives 0 in this
-// build; in first person the game turns the ped with the mouse, so the ped's forward vector is the view.
+// Where the player looks, as a GTA heading in degrees (0 = +y, counter-clockwise). GET_GAMEPLAY_CAM_ROT gives
+// radians in this build (the game's matrix-to-angles function has no degree conversion).
 float last_yaw = 0;
-float view_yaw(gta6::Ped me) {
-    Vector3 f = call<Vector3>(NATIVE(GET_ENTITY_FORWARD_VECTOR), me);
-    if (f.x * f.x + f.y * f.y > 0.25f) last_yaw = std::atan2(-f.x, f.y) * 57.29578f;
+float view_yaw() {
+    last_yaw = call<Vector3>(NATIVE(GET_GAMEPLAY_CAM_ROT), 2).z * 57.29578f;
     return last_yaw;
 }
 
@@ -268,12 +261,7 @@ void slide(gta6::Ped me, float dt) {
 }
 
 void move(gta6::Ped me, const source::Input& in, float dt) {
-    if (placed) {  // where last frame's placing put the ped, against where it was asked to
-        Vector3 at = call<Vector3>(NATIVE(GET_ENTITY_COORDS), me, BOOL{0});
-        float off = at.z - (feet.z + root_above_feet);
-        if (std::fabs(off) < 2) z_fix = std::max(-2.0f, std::min(2.0f, z_fix - off));
-    }
-    float yaw = view_yaw(me);
+    float yaw = view_yaw();
     source::move(vel, on_ground, yaw, in, dt, settings);
     slide(me, dt);
 
@@ -299,18 +287,18 @@ void move(gta6::Ped me, const source::Input& in, float dt) {
     }
 
     // The first way of placing the ped that works in this build; the game's own fall is taken out each frame.
-    Vector3 root = add(feet, 0, 0, root_above_feet + z_fix);
-    if (works("SET_ENTITY_COORDS"))
+    // NO_OFFSET puts the point GET_ENTITY_COORDS reads where it is told, so no height correction is needed.
+    Vector3 root = add(feet, 0, 0, root_above_feet);
+    if (works("SET_ENTITY_COORDS_NO_OFFSET"))
+        call(NATIVE(SET_ENTITY_COORDS_NO_OFFSET), me, root, BOOL{0}, BOOL{0}, BOOL{0}, 0.0f);
+    else if (works("SET_ENTITY_COORDS"))
         call(NATIVE(SET_ENTITY_COORDS), me, root, BOOL{0}, BOOL{0}, BOOL{0}, BOOL{0}, 0.0f);
-    else if (works("SET_ENTITY_COORDS_NO_OFFSET"))
-        call(NATIVE(SET_ENTITY_COORDS_NO_OFFSET), me, root, BOOL{1}, BOOL{1}, BOOL{1}, 0.0f);
     if (!works("SET_ENTITY_COORDS") && !works("SET_ENTITY_COORDS_NO_OFFSET")) {
         problem = "the game crashed every way of placing the player (see viloader.log)";
         release(me, false);
         return;
     }
     if (!freeze) call(NATIVE(SET_ENTITY_VELOCITY), me, Vector3{});
-    placed = true;
 }
 
 // --- the frame ---
@@ -397,9 +385,6 @@ void tick() {
         std::snprintf(line, sizeof line, "input fwd %.2f side %.2f jump %d | cam yaw %.0f | feet %.1f %.1f %.1f | %.0f u/s %s",
                       in.forward, in.side, in.jump ? 1 : 0, last_yaw, feet.x,
                       feet.y, feet.z, source::length2d(vel), on_ground ? "ground" : "air");
-        vi::log(line);
-        Vector3 g = call<Vector3>(NATIVE(GET_GAMEPLAY_CAM_ROT), 2), r = call<Vector3>(NATIVE(GET_FINAL_RENDERED_CAM_ROT), 2);
-        std::snprintf(line, sizeof line, "  cam rot gameplay %.0f %.0f %.0f, rendered %.0f %.0f %.0f", g.x, g.y, g.z, r.x, r.y, r.z);
         vi::log(line);
     }
     speedometer(source::length2d(vel), nullptr);
