@@ -140,7 +140,10 @@ uint32_t toggle_key = VK_F1;
 bool hud = true, use_first_person = true, hide_body = true, have_first_person = false;
 bool freeze = false;  // hold the ped with FREEZE_ENTITY_POSITION (off: the game turns it with the mouse in first person)
 bool autobhop = true;        // holding jump jumps again on landing
-bool own_camera = false;     // the mod's own camera and mouse (else the game's, which Vodka and Larp turn 1:1 with the raw mouse)
+// 0: the game's camera, turned 1:1 with the raw mouse by Vodka and Larp. 1: the mod's own camera at HL2's eye height
+// with its own raw mouse (Vodka takes the mouse back from it). 2: the mod's camera at HL2's eye height and fov,
+// turned by the game's camera (so by Vodka's or Larp's mouse).
+int own_camera = 2;
 float sensitivity = 3.0f;    // HL2's: degrees per mouse count = sensitivity * 0.022 (m_yaw, m_pitch)
 float stick_speed = 200.0f;  // degrees per second at full right stick
 float fov = 60.0f;           // vertical; HL2's 75 at 4:3
@@ -149,6 +152,7 @@ int trace_flags = 1;  // map only: a ray that hits an entity crashes in GET_SHAP
 // The player as the mod moves them: feet in the world (metres), velocity in units/s.
 bool held = false;        // the ped is ours: frozen, moved by us
 Vector3 feet{};
+Vector3 last_root{};  // where the ped was last put (the log says how far the game has it from there)
 float root_above_feet = 1.0f;  // GET_ENTITY_COORDS' point above the feet
 
 source::Vec3 vel{};
@@ -169,7 +173,7 @@ void load_settings() {
     trace_flags = static_cast<int>(vi::config("trace_flags", 1));
     toggle_key = static_cast<uint32_t>(vi::config("toggle_key", VK_F1));
     autobhop = vi::config("autobhop", 1) != 0;
-    own_camera = vi::config("own_camera", 0) != 0;
+    own_camera = static_cast<int>(vi::config("own_camera", 2));
     sensitivity = static_cast<float>(vi::config("sensitivity", 3.0));
     stick_speed = static_cast<float>(vi::config("stick_speed", 200.0));
     fov = static_cast<float>(vi::config("fov", 60.0));
@@ -427,7 +431,7 @@ bool camera_on(float start_yaw, float start_pitch) {
     call(NATIVE(SET_CAM_ACTIVE), cam, BOOL{1});
     call(NATIVE(SET_CAM_FOV), cam, fov);
     call(NATIVE(RENDER_SCRIPT_CAMS), BOOL{1}, BOOL{0}, 0, BOOL{1}, BOOL{0}, 0);
-    take_mouse(true);
+    if (own_camera == 1) take_mouse(true);
     return true;
 }
 
@@ -443,8 +447,15 @@ void camera_off() {
     cam = 0;
 }
 
-// The mouse's and the right stick's turn since the last frame; then the camera at the eyes.
-void look(float dt) {
+float view_yaw(gta6::Ped me);
+
+// The mouse's and the right stick's turn since the last frame; or (own_camera 2) the game camera's view.
+void look(gta6::Ped me, float dt) {
+    if (own_camera == 2) {
+        look_yaw = view_yaw(me);
+        look_pitch = std::clamp(call<Vector3>(NATIVE(GET_GAMEPLAY_CAM_ROT), 2).x * 57.29578f, -89.0f, 89.0f);
+        return;
+    }
     float k = sensitivity * 0.022f;
     look_yaw -= mouse_dx.exchange(0) * k;
     look_pitch -= mouse_dy.exchange(0) * k;
@@ -464,7 +475,7 @@ void place_camera() {
     call(NATIVE(SET_CAM_COORD), cam, eye, BOOL{0});
     constexpr float RAD = 3.14159265f / 180;  // this build's camera rotations are in radians (as GET_GAMEPLAY_CAM_ROT's)
     call(NATIVE(SET_CAM_ROT), cam, Vector3{look_pitch * RAD, 0, look_yaw * RAD}, 2, BOOL{0});
-    if (!works("SET_CAM_COORD") || !works("SET_CAM_ROT")) camera_off(), own_camera = false;
+    if (!works("SET_CAM_COORD") || !works("SET_CAM_ROT")) camera_off(), own_camera = 0;
 }
 
 // --- one frame of Source's movement against the world ---
@@ -593,6 +604,7 @@ void move(gta6::Ped me, source::Input in, bool want_duck, float dt) {
     // The first way of placing the ped that works in this build; the game's own fall is taken out each frame.
     // NO_OFFSET puts the point GET_ENTITY_COORDS reads where it is told, so no height correction is needed.
     Vector3 root = add(feet, 0, 0, root_above_feet - DUCK_DROP * duck_amount);  // ducked: the ped (and the eyes) lower
+    last_root = root;
     if (works("SET_ENTITY_COORDS_NO_OFFSET"))
         call(NATIVE(SET_ENTITY_COORDS_NO_OFFSET), me, root, BOOL{1}, BOOL{1}, BOOL{0}, 0.0f);  // keep tasks (0 cleared the turning every frame), keep IK, no warp
     else if (works("SET_ENTITY_COORDS"))
@@ -656,7 +668,7 @@ void tick() {
     if (hide_body && problem.empty()) call(NATIVE(SET_ENTITY_VISIBLE), me, BOOL{0});
     for (const char* control : {"INPUT_JUMP", "INPUT_SPRINT", "INPUT_MOVE_LR", "INPUT_MOVE_UD", "INPUT_COVER", "INPUT_DUCK"})
         call(NATIVE(DISABLE_CONTROL_ACTION), 0, gta6::joaat(control), BOOL{1});
-    if (cam)  // the game's camera turns only while it is the one shown
+    if (cam && own_camera == 1)  // the game's camera turns only while it is the one shown
         for (const char* control : {"INPUT_LOOK_LR", "INPUT_LOOK_UD"})
             call(NATIVE(DISABLE_CONTROL_ACTION), 0, gta6::joaat(control), BOOL{1});
     if (!works("SHAPE_TEST_LOS_PROBE_NOW") || (!read_result && !works("GET_SHAPE_TEST_RESULT"))) {
@@ -677,7 +689,7 @@ void tick() {
         Vector3 rot = call<Vector3>(NATIVE(GET_GAMEPLAY_CAM_ROT), 2);
         camera_on(rot.z * 57.29578f, rot.x * 57.29578f);
     }
-    if (cam) look(dt);
+    if (cam) look(me, dt);
 
     source::Input in;
     in.forward = axis('W', 'S');
@@ -694,10 +706,14 @@ void tick() {
     static float since_report = 0;  // once a second: what the mod reads and does, for the log
     if ((since_report += dt) >= 1) {
         since_report = 0;
-        char line[200];
-        std::snprintf(line, sizeof line, "input fwd %.2f side %.2f jump %d | cam yaw %.0f | feet %.1f %.1f %.1f | %.0f u/s %s%s",
-                      in.forward, in.side, in.jump ? 1 : 0, last_yaw, feet.x,
-                      feet.y, feet.z, source::length2d(vel), on_ground ? "ground" : "air", ducked ? " ducked" : "");
+        char line[240];
+        Vector3 at = call<Vector3>(NATIVE(GET_ENTITY_COORDS), me, BOOL{0});
+        float off = std::sqrt((at.x - last_root.x) * (at.x - last_root.x) + (at.y - last_root.y) * (at.y - last_root.y) +
+                              (at.z - last_root.z) * (at.z - last_root.z));
+        std::snprintf(line, sizeof line,
+                      "input fwd %.2f side %.2f jump %d | cam yaw %.0f | feet %.1f %.1f %.1f | %.0f u/s %s%s | ped %.2f m off, cam %s",
+                      in.forward, in.side, in.jump ? 1 : 0, last_yaw, feet.x, feet.y, feet.z, source::length2d(vel),
+                      on_ground ? "ground" : "air", ducked ? " ducked" : "", off, cam ? "mod's" : "game's");
         vi::log(line);
     }
     speedometer(source::length2d(vel), nullptr);
