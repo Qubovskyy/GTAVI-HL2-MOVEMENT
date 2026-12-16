@@ -70,9 +70,12 @@ inline void air_accelerate(Vec3& vel, Vec3 wishdir, float wishspeed, float accel
     vel.x += speed * wishdir.x, vel.y += speed * wishdir.y, vel.z += speed * wishdir.z;
 }
 
-// One frame of FullWalkMove. `yaw_deg` is the view's yaw (0 = +y, counter-clockwise, as GTA's headings).
-// `on_ground` comes from the game; the result says whether the player jumped this frame.
+// One frame of FullWalkMove up to the move itself. `yaw_deg` is the view's yaw (0 = +y, counter-clockwise, as
+// GTA's headings); `on_ground` is last frame's. The result says whether the player jumped this frame (then they
+// are in the air). The caller moves the player with the velocity it leaves, finds the ground, then calls
+// finish_gravity: Source moves with half a frame's gravity taken (StartGravity) and takes the rest after.
 inline bool move(Vec3& vel, bool on_ground, float yaw_deg, const Input& in, float dt, const Settings& s = {}) {
+    vel.z -= s.gravity * 0.5f * dt;  // StartGravity
     float maxspeed = in.sprint && !in.ducked ? s.sprint_speed : in.walk ? s.walk_speed : s.run_speed;
     // CheckParameters: the keys' move, scaled down to maxspeed.
     float fmove = in.forward * s.move_speed, smove = in.side * s.move_speed;
@@ -94,26 +97,33 @@ inline bool move(Vec3& vel, bool on_ground, float yaw_deg, const Input& in, floa
         on_ground = false;
         // HL2's jump boost (#ifdef HL2_DLL): half the forward move added along the view, up to 1.5x maxspeed;
         // backwards when moving backwards, which is accelerated back-hopping.
-        float perc = in.sprint && !in.ducked ? 0.1f : 0.5f;
+        float perc = !in.sprint && !in.ducked ? 0.5f : 0.1f;
         float addition = std::fabs(fmove * perc);
         float most = maxspeed + maxspeed * perc;
         float newspeed = addition + length2d(vel);
         if (newspeed > most) addition -= newspeed - most;
         if (fmove < 0) addition = -addition;
         vel.x += forward.x * addition, vel.y += forward.y * addition;
-        vel.z = std::sqrt(2.0f * s.gravity * s.jump_height);
+        float up = std::sqrt(2.0f * s.gravity * s.jump_height);
+        vel.z = in.ducked ? up : vel.z + up;  // ducked it is set, else added to StartGravity's
+        vel.z -= s.gravity * 0.5f * dt;       // CheckJumpButton's own FinishGravity
     }
     if (on_ground) {
         vel.z = 0;
         friction(vel, dt, s);
         accelerate(vel, wishdir, wishspeed, s.accelerate, dt);  // WalkMove
         vel.z = 0;
+        if (length2d(vel) < 1.0f) vel = {};
     } else {
         air_accelerate(vel, wishdir, wishspeed, s.airaccelerate, dt, s);  // AirMove
-        // Start- and FinishGravity: half a step each; the jump frame sets z between them.
-        vel.z -= s.gravity * dt * (jumped ? 0.5f : 1.0f);
     }
     return jumped;
+}
+
+// FinishGravity, after the move and finding the ground: the other half of the frame's gravity; none on the ground.
+inline void finish_gravity(Vec3& vel, bool on_ground, float dt, const Settings& s = {}) {
+    vel.z -= s.gravity * 0.5f * dt;
+    if (on_ground) vel.z = 0;
 }
 
 }  // namespace source

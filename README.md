@@ -31,8 +31,8 @@ It pauses itself in vehicles, in water, when ragdolling or dead.
 Needs [VILoader](https://github.com/Qubovskyy/VILoader) with its `gta6` game
 API (`VILoader\gta6.dll`).
 
-1. Copy `hl2_movement.dll` and `hl2_movement.ini` to `mods\` next to the
-   game's executable.
+1. Copy `hl2_movement.dll` and `hl2_movement.ini` to `mods\` next to
+   `vodka.exe` (Vodka) or `larp.exe` (Larp: `bin\mods\`).
 
 ## Settings (hl2_movement.ini)
 

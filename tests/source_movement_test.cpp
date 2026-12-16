@@ -29,8 +29,30 @@ int main() {
     Input jump;
     jump.jump = true;
     bool jumped = source::move(v, true, 0, jump, dt);
-    assert(jumped && near(v.z, std::sqrt(2 * 600.0f * 21) - 3, 0.01f));  // 158.7 minus half a step of gravity
+    assert(jumped && near(v.z, std::sqrt(2 * 600.0f * 21) - 6, 0.01f));  // 158.7 minus Start- and the jump's FinishGravity
     assert(!source::move(v, false, 0, jump, dt));                         // no jump in the air
+
+    // The jump's height, moved as the mod moves: Source's 21 units (GAMEMOVEMENT_JUMP_HEIGHT) less what the jump
+    // frame's extra gravity takes, 20.2 at 100 fps as in Source (the mod's earlier order gave 19.4).
+    Vec3 j;
+    bool ground = true;
+    float z = 0, peak = 0;
+    for (int i = 0; i < 100; i++) {
+        if (source::move(j, ground, 0, i == 0 ? jump : Input{}, dt)) ground = false;
+        z += j.z * dt;
+        if (z > peak) peak = z;
+        if (z <= 0 && i > 0) ground = true, z = 0;
+        source::finish_gravity(j, ground, dt);
+    }
+    assert(near(peak, 20.2f, 0.05f) && ground && j.z == 0);
+
+    // HL2's jump boost while ducked is a tenth of the forward move (half when standing): 190 / 3 * 0.1, then air
+    // acceleration up to the 30 cap.
+    Vec3 dj;
+    Input duck_jump = jump;
+    duck_jump.forward = 1, duck_jump.ducked = true;
+    source::move(dj, true, 0, duck_jump, dt);
+    assert(near(dj.y, 190.0f / 3 * 0.1f * 2, 0.05f));
 
     // Air strafing: D held while turning right gains speed past the run speed.
     Vec3 a{0, 300, 0};

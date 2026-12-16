@@ -234,12 +234,14 @@ void release(gta6::Ped me, bool keep_speed) {
 bool take(gta6::Ped me) {
     Vector3 root = call<Vector3>(NATIVE(GET_ENTITY_COORDS), me, BOOL{0});
     Trace down = ground(me, root, 0.2f, 3.0f);
+    const char* no_ground = "no ground under the player yet";
+    if (!down.hit && problem == no_ground) return false;  // tried again every frame, told once
     char line[200];
     std::snprintf(line, sizeof line, "take: at %.2f %.2f %.2f, ground ray status %d hit %d at z %.2f normal z %.2f",
                   root.x, root.y, root.z, down.status, down.hit ? 1 : 0, down.end.z, down.normal.z);
     vi::log(line);
     if (!down.hit) {
-        problem = "the game's rays find no ground under the player (see viloader.log)";
+        problem = no_ground;
         return false;
     }
     problem.clear();
@@ -442,6 +444,32 @@ void slide(gta6::Ped me, float dt) {
     }
 }
 
+// The hull's sides: rays from the middle out to its radius all round, at the knees and the eyes. The rays of
+// slide() look only along the move, so a wall met at a slant could come right up to the eyes (and the camera
+// see through it); the nearest one pushes the feet back out along its normal, a few times for corners.
+void push_out(gta6::Ped me) {
+    float height = ducked ? DUCK_HEIGHT : HEIGHT;
+    for (int pass = 0; pass < 3; ++pass) {
+        float deepest = 0, nx = 0, ny = 0;
+        for (float h : {std::min(STEP + 0.05f, height * 0.5f), height - 0.1f}) {
+            Vector3 from = add(feet, 0, 0, h);
+            for (int i = 0; i < 8; ++i) {
+                float a = i * 0.7853982f, ux = std::cos(a), uy = std::sin(a);
+                Trace t = trace(me, from, add(from, ux * RADIUS, uy * RADIUS, 0));
+                float nl = std::sqrt(t.normal.x * t.normal.x + t.normal.y * t.normal.y);
+                if (!t.hit || t.normal.z >= MIN_FLOOR || nl < 1e-3f) continue;
+                float wx = t.normal.x / nl, wy = t.normal.y / nl;
+                float gap = t.fraction * RADIUS * -(ux * wx + uy * wy);  // from the middle to the wall's plane
+                if (RADIUS - gap > deepest) deepest = RADIUS - gap, nx = wx, ny = wy;
+            }
+        }
+        if (deepest < 0.005f) return;
+        feet = add(feet, nx * deepest, ny * deepest, 0);
+        float vin = vel.x * nx + vel.y * ny;
+        if (vin < 0) vel.x -= nx * vin, vel.y -= ny * vin;
+    }
+}
+
 // CGameMovement::Duck: on the ground the eyes go down over 0.4 s; in the air the legs come up at once (the
 // eyes stay), which is the duck jump. Standing up needs room: above on the ground, below in the air.
 void duck(gta6::Ped me, bool want, float dt) {
@@ -463,8 +491,9 @@ void move(gta6::Ped me, source::Input in, bool want_duck, float dt) {
     float yaw = cam ? (last_yaw = look_yaw) : view_yaw();
     duck(me, want_duck, dt);
     in.ducked = ducked && duck_amount >= 1;
-    source::move(vel, on_ground, yaw, in, dt, settings);
+    if (source::move(vel, on_ground, yaw, in, dt, settings)) on_ground = false;  // jumped: rises this frame
     slide(me, dt);
+    push_out(me);
 
     float dz = vel.z * M * dt;
     float was_z = feet.z;
@@ -486,6 +515,7 @@ void move(gta6::Ped me, source::Input in, bool want_duck, float dt) {
     } else {
         on_ground = false;
     }
+    source::finish_gravity(vel, on_ground, dt, settings);
 
     // The first way of placing the ped that works in this build; the game's own fall is taken out each frame.
     // NO_OFFSET puts the point GET_ENTITY_COORDS reads where it is told, so no height correction is needed.
@@ -556,15 +586,14 @@ void tick() {
     if (cam)  // the game's camera turns only while it is the one shown
         for (const char* control : {"INPUT_LOOK_LR", "INPUT_LOOK_UD"})
             call(NATIVE(DISABLE_CONTROL_ACTION), 0, gta6::joaat(control), BOOL{1});
-    if (!held && problem.empty() && !take(me)) vi::log("cannot move the player: " + problem);
-    if (!held) {
-        speedometer(0, problem.c_str());
-        return;
-    }
-
     if (!works("SHAPE_TEST_LOS_PROBE_NOW") || !works("GET_SHAPE_TEST_RESULT")) {
         problem = "the game's rays crashed (see viloader.log)";
         release(me, false);
+        speedometer(0, problem.c_str());
+        return;
+    }
+    if (!held) take(me);  // every frame until it works: in the air or a cutscene there is no ground yet
+    if (!held) {
         speedometer(0, problem.c_str());
         return;
     }
