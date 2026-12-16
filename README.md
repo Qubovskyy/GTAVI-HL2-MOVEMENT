@@ -1,6 +1,6 @@
 # GTAVI-HL2Movement
 
-Half-Life 2's player for GTA VI, on foot: press **F6** (or **D-pad Left**) and
+Half-Life 2's player for GTA VI, on foot: press **F1** (or **D-pad Left**) and
 you are in first person with no body, moving the way Source moves Gordon
 Freeman. Press again for the game's own player. The game starts with its own.
 
@@ -16,7 +16,7 @@ What it does, as Source SDK 2013's `CGameMovement` with HL2's settings:
 
 | | Keyboard | Pad |
 | --- | --- | --- |
-| On / off | F6 | D-pad Left |
+| On / off | F1 | D-pad Left |
 | Move | W A S D | left stick |
 | Look | mouse | right stick |
 | Jump (hold: auto bunny hop) | Space | A |
@@ -38,12 +38,12 @@ API (`VILoader\gta6.dll`).
 
 ```ini
 enabled = off         ; on = HL2 movement already when the game starts
-toggle_key = 117      ; keyboard key that switches it (117 = F6); D-pad Left switches it too
+toggle_key = 112      ; keyboard key that switches it (112 = F1); D-pad Left switches it too
 hud = on              ; speedometer in u/s at the bottom while it is on
 first_person = on     ; the game's first-person view while it is on
 hide_body = on        ; the player's body hidden while it is on, as in HL2
 freeze = off          ; hold the player with the game's freeze (on: steadier, but in first person the mouse cannot turn)
-own_camera = on       ; the mod's own camera at HL2's eye height, turned with the raw mouse (no limit, no smoothing); off = the game's camera
+own_camera = off      ; off: the game's first-person camera (Vodka and Larp turn it 1:1 with the raw mouse); on: the mod's own at HL2's eye height, with its own raw mouse (taken from it under Vodka)
 sensitivity = 3       ; HL2's mouse sensitivity (degrees per count = sensitivity x 0.022)
 stick_speed = 200     ; degrees per second at full right stick
 fov = 60              ; vertical field of view (HL2's 75 at 4:3)

@@ -7,7 +7,7 @@
 // move against the world (rays: a hull of 0.8 m by 1.83 m, steps up to 18 units) and puts the ped where it ends.
 //
 // Needs VILoader and its gta6 game API. Keys as in HL2: WASD, Space jumps, Shift sprints, Alt walks; pad: left
-// stick, A, left stick click. F6 or D-pad Left turns it on and off; the game starts with its own movement.
+// stick, A, left stick click. F1 or D-pad Left turns it on and off; the game starts with its own movement.
 // Settings: mods\hl2_movement.ini.
 //
 // Build: build.bat
@@ -44,10 +44,11 @@ struct NativeCall {
     uint32_t nargs;
     alignas(16) uint64_t ret[GTA6_MAX_SLOTS];
     uint32_t nret;
+    int rc;
 };
 void run_native(void* p) {
     auto* c = static_cast<NativeCall*>(p);
-    gta6::invoke_raw(c->hash, c->args, c->nargs, c->ret, c->nret);
+    c->rc = gta6::invoke_raw(c->hash, c->args, c->nargs, c->ret, c->nret);
 }
 unsigned long guarded(void (*f)(void*), void* p) {
     __try {
@@ -78,6 +79,9 @@ R call(const char* name, uint64_t hash, const A&... a) {
         char line[160];
         std::snprintf(line, sizeof line, "%s crashed (exception 0x%08lX): not called again", name, code);
         vi::log(line);
+    } else if (c.rc == VI_E_CRASHED) {  // gta6 caught it and turned the native off: so does the mod
+        broken.insert(name);
+        vi::log(std::string(name) + " crashed in gta6: not called again");
     }
     if constexpr (!std::is_void_v<R>) {
         R r{};
@@ -95,6 +99,8 @@ constexpr uint64_t SET_ENTITY_COORDS_NO_OFFSET = 0x53E25C7ADC65CCAE;  // (Entity
 constexpr uint64_t SET_ENTITY_VELOCITY = 0x91692E90E3664484;      // (Entity, Vector3)
 constexpr uint64_t FREEZE_ENTITY_POSITION = 0x294E68AB82610485;   // (Entity, BOOL)
 constexpr uint64_t SET_ENTITY_VISIBLE = 0x37B27ED0E86B4B03;       // (Entity, BOOL)
+constexpr uint64_t GET_ENTITY_ROTATION = 0x3CD34B701F635079;      // (Entity, int order) -> Vector3
+constexpr uint64_t SET_ENTITY_ROTATION = 0x0121BBE16337CEB2;      // (Entity, Vector3, int order, BOOL)
 constexpr uint64_t GET_GAMEPLAY_CAM_ROT = 0xA7D6A859FDAD2D4A;     // (int order) -> Vector3
 constexpr uint64_t IS_ENTITY_DEAD = 0x18AFB44582A4E077;           // (Entity) -> BOOL
 constexpr uint64_t GET_FRAME_TIME = 0xEB31C3C7A18DFDD6;           // () -> float
@@ -130,11 +136,11 @@ constexpr int PAD_A = 0xC3, PAD_B = 0xC4, PAD_LS = 0xD1, PAD_DPAD_LEFT = 0xCD;
 source::Settings settings;
 std::atomic<bool> enabled{false};
 std::atomic<bool> jump_pressed{false};  // set by a new press of the jump key, used by the next tick
-uint32_t toggle_key = 0x75;             // F6
+uint32_t toggle_key = VK_F1;
 bool hud = true, use_first_person = true, hide_body = true, have_first_person = false;
 bool freeze = false;  // hold the ped with FREEZE_ENTITY_POSITION (off: the game turns it with the mouse in first person)
 bool autobhop = true;        // holding jump jumps again on landing
-bool own_camera = true;      // the mod's own camera and mouse (else the game's camera)
+bool own_camera = false;     // the mod's own camera and mouse (else the game's, which Vodka and Larp turn 1:1 with the raw mouse)
 float sensitivity = 3.0f;    // HL2's: degrees per mouse count = sensitivity * 0.022 (m_yaw, m_pitch)
 float stick_speed = 200.0f;  // degrees per second at full right stick
 float fov = 60.0f;           // vertical; HL2's 75 at 4:3
@@ -161,9 +167,9 @@ void load_settings() {
     hide_body = vi::config("hide_body", 1) != 0;
     freeze = vi::config("freeze", 0) != 0;
     trace_flags = static_cast<int>(vi::config("trace_flags", 1));
-    toggle_key = static_cast<uint32_t>(vi::config("toggle_key", 0x75));
+    toggle_key = static_cast<uint32_t>(vi::config("toggle_key", VK_F1));
     autobhop = vi::config("autobhop", 1) != 0;
-    own_camera = vi::config("own_camera", 1) != 0;
+    own_camera = vi::config("own_camera", 0) != 0;
     sensitivity = static_cast<float>(vi::config("sensitivity", 3.0));
     stick_speed = static_cast<float>(vi::config("stick_speed", 200.0));
     fov = static_cast<float>(vi::config("fov", 60.0));
@@ -405,10 +411,18 @@ void place_camera() {
 // --- one frame of Source's movement against the world ---
 
 // Where the player looks, as a GTA heading in degrees (0 = +y, counter-clockwise). GET_GAMEPLAY_CAM_ROT gives
-// radians in this build (the game's matrix-to-angles function has no degree conversion).
+// radians in this build (the game's matrix-to-angles function has no degree conversion). The ped is turned to
+// it too: the game's first-person camera turns only so far from the way the body faces, and the mod holds the
+// body, so the game's own turning does not happen.
 float last_yaw = 0;
-float view_yaw() {
-    last_yaw = call<Vector3>(NATIVE(GET_GAMEPLAY_CAM_ROT), 2).z * 57.29578f;
+float view_yaw(gta6::Ped me) {
+    float cam_z = call<Vector3>(NATIVE(GET_GAMEPLAY_CAM_ROT), 2).z;
+    last_yaw = cam_z * 57.29578f;
+    Vector3 body = call<Vector3>(NATIVE(GET_ENTITY_ROTATION), me, 2);
+    static bool body_in_degrees = false;  // in case the entity's rotation is in degrees after all
+    if (std::fabs(body.x) > 6.3f || std::fabs(body.y) > 6.3f || std::fabs(body.z) > 6.3f) body_in_degrees = true;
+    body.z = body_in_degrees ? last_yaw : cam_z;
+    call(NATIVE(SET_ENTITY_ROTATION), me, body, 2, BOOL{0});
     return last_yaw;
 }
 
@@ -488,7 +502,7 @@ void duck(gta6::Ped me, bool want, float dt) {
 }
 
 void move(gta6::Ped me, source::Input in, bool want_duck, float dt) {
-    float yaw = cam ? (last_yaw = look_yaw) : view_yaw();
+    float yaw = cam ? (last_yaw = look_yaw) : view_yaw(me);
     duck(me, want_duck, dt);
     in.ducked = ducked && duck_amount >= 1;
     if (source::move(vel, on_ground, yaw, in, dt, settings)) on_ground = false;  // jumped: rises this frame
@@ -656,5 +670,5 @@ VI_EXPORT void vi_mod_ready(const ViApi*) {
         return;
     }
     gta6::on_tick(tick);
-    vi::log("ready: F6 or D-pad Left toggles; WASD, Space, Shift, Alt, Ctrl");
+    vi::log("ready: F1 or D-pad Left toggles; WASD, Space, Shift, Alt, Ctrl");
 }
