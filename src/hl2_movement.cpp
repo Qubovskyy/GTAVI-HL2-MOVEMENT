@@ -182,6 +182,7 @@ void load_settings() {
     set("hl2_walkspeed", settings.walk_speed);
     set("hl2_normspeed", settings.run_speed);
     set("hl2_sprintspeed", settings.sprint_speed);
+    settings.speed_cap = vi::config("speed_cap", 0) != 0;
 }
 
 // --- traces ---
@@ -195,6 +196,63 @@ struct Trace {
 
 Vector3 add(Vector3 a, float x, float y, float z) { return Vector3{a.x + x, a.y + y, a.z + z}; }
 
+// GET_SHAPE_TEST_RESULT reads the result with the game's own function, then makes a script handle of the entity
+// the ray hit, and that crashes now and then (on some of the map's objects). The mod needs no handle: it calls
+// that function itself and checks the hit as the native does, in the game's entity table.
+// `push rsi..rbx; sub rsp,68h; mov rbx,rdx; lea rdx,[rsp+20h]; ...; call read; cmp eax,2; ...; mov rdx,[entities]`
+constexpr const char* RESULT_NATIVE = "56 57 55 53 48 83 EC 68 48 89 D3 48 8D 54 24 20 C5 F8 57 C0 48 B8 00 00 00 00 FF FF "
+                                      "FF FF 4C 89 CE 4C 89 C7 C5 FC 11 42 10 C5 FC 11 02 48 89 42 20 C5 F8 77 E8 ?? ?? ?? ?? "
+                                      "83 F8 02 74 ?? 48 83 C4 68 5B 5D 5F 5E C3 48 8B 15";
+using ReadResult = int (*)(int handle, void* out);
+ReadResult read_result = nullptr;
+uintptr_t entities_at = 0;  // the game's entity table holder: its +0x28 is 16-byte {entity, u16 generation} slots
+
+struct RawResult {
+    alignas(16) float end[4];
+    alignas(16) float normal[4];
+    uint64_t ref;  // the hit entity: slot in the low 16 bits, generation in the high 16
+    uint8_t rest[0x28];
+};
+struct ReadCall {
+    int handle, status;
+    RawResult* out;
+};
+void run_read(void* p) {
+    auto* c = static_cast<ReadCall*>(p);
+    c->status = read_result(c->handle, c->out);
+}
+
+void find_result_reader() {
+    auto at = vi::find(RESULT_NATIVE);
+    if (!at) return vi::log("the game's ray result reader was not found: GET_SHAPE_TEST_RESULT is used (it can crash)");
+    read_result = reinterpret_cast<ReadResult>(vi::rip_relative(*at + 0x34, 1, 5).value_or(0));
+    entities_at = vi::rip_relative(*at + 0x47, 3, 7).value_or(0);
+    if (!read_result || !entities_at) read_result = nullptr;
+}
+
+// Status 2 = done; `hit` as the native says it: the hit entity's slot is in use by that generation.
+int read_ray(int handle, BOOL& hit, Vector3& end, Vector3& normal) {
+    RawResult r{};
+    r.ref = 0xFFFFFFFF00000000ull;
+    ReadCall c{handle, 0, &r};
+    if (guarded(run_read, &c)) {
+        read_result = nullptr;
+        vi::log("the game's ray result reader crashed: GET_SHAPE_TEST_RESULT is used from now on");
+        return 0;
+    }
+    hit = 0;
+    if (c.status != 2) return c.status;
+    uint32_t ref = static_cast<uint32_t>(r.ref);
+    auto table = vi::read<uintptr_t>(entities_at).value_or(0);
+    auto slots = table ? vi::read<uintptr_t>(table + 0x28).value_or(0) : 0;
+    uintptr_t slot = slots + static_cast<uintptr_t>(ref & 0xFFFF) * 16;
+    if (slots && vi::read<uint16_t>(slot + 8).value_or(0xFFFF) == (ref >> 16) && vi::read<uintptr_t>(slot).value_or(0))
+        hit = 1;
+    end = Vector3{r.end[0], r.end[1], r.end[2]};
+    normal = Vector3{r.normal[0], r.normal[1], r.normal[2]};
+    return c.status;
+}
+
 Trace trace(gta6::Ped me, Vector3 from, Vector3 to) {
     Trace t;
     // As outside any game script: with one, the result makes a script handle of what the ray hit, and crashes on
@@ -206,7 +264,8 @@ Trace trace(gta6::Ped me, Vector3 from, Vector3 to) {
     BOOL hit = 0;
     alignas(16) Vector3 end{}, normal{};
     alignas(16) uint64_t entity[4] = {};
-    t.status = call<int>(NATIVE(GET_SHAPE_TEST_RESULT), handle, &hit, &end, &normal, entity, BOOL{0});
+    if (read_result) t.status = read_ray(handle, hit, end, normal);
+    else t.status = call<int>(NATIVE(GET_SHAPE_TEST_RESULT), handle, &hit, &end, &normal, entity, BOOL{0});
     if (!hit) return t;
     float dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
     float len = std::sqrt(dx * dx + dy * dy + dz * dz);
@@ -600,7 +659,7 @@ void tick() {
     if (cam)  // the game's camera turns only while it is the one shown
         for (const char* control : {"INPUT_LOOK_LR", "INPUT_LOOK_UD"})
             call(NATIVE(DISABLE_CONTROL_ACTION), 0, gta6::joaat(control), BOOL{1});
-    if (!works("SHAPE_TEST_LOS_PROBE_NOW") || !works("GET_SHAPE_TEST_RESULT")) {
+    if (!works("SHAPE_TEST_LOS_PROBE_NOW") || (!read_result && !works("GET_SHAPE_TEST_RESULT"))) {
         problem = "the game's rays crashed (see viloader.log)";
         release(me, false);
         speedometer(0, problem.c_str());
@@ -651,6 +710,7 @@ VI_EXPORT int vi_mod_init(const ViApi* api) {
     load_settings();
     have_first_person = first_person::init();
     start_raw_thread();
+    find_result_reader();
     if (auto at = vi::find("56 48 83 EC 30 48 8D 74 24 2C 48 89 F1 E8 ?? ?? ?? ?? 8B 0E E8 ?? ?? ?? ?? 48 85 C0 74 0D 48 8B 80 ?? ?? ?? ?? 48 83 C4 30 5E C3"))
         script_handler = reinterpret_cast<HandlerFn>(*at);
     else

@@ -19,6 +19,9 @@ struct Settings {
     float run_speed = 190.0f;      // hl2_normspeed
     float sprint_speed = 320.0f;   // hl2_sprintspeed
     float move_speed = 450.0f;     // cl_forwardspeed, cl_sidespeed
+    // HL2's jump boost also takes away speed past 1.5x maxspeed, along the view: bunny hops do not build speed
+    // (backwards they do: accelerated back-hopping). Off: a jump never takes speed away.
+    bool speed_cap = true;
 };
 
 struct Vec3 {
@@ -102,6 +105,7 @@ inline bool move(Vec3& vel, bool on_ground, float yaw_deg, const Input& in, floa
         float most = maxspeed + maxspeed * perc;
         float newspeed = addition + length2d(vel);
         if (newspeed > most) addition -= newspeed - most;
+        if (!s.speed_cap && addition < 0) addition = 0;
         if (fmove < 0) addition = -addition;
         vel.x += forward.x * addition, vel.y += forward.y * addition;
         float up = std::sqrt(2.0f * s.gravity * s.jump_height);

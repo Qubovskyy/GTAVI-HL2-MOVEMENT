@@ -70,6 +70,13 @@ int main() {
     source::move(back, true, 0, jump, 0.0f);
     assert(near(source::length2d(back), 515));
 
+    // Without the cap a jump keeps the speed (no boost when no forward move).
+    source::Settings uncapped;
+    uncapped.speed_cap = false;
+    Vec3 fast{0, 400, 0};
+    source::move(fast, true, 0, jump, 0.0f, uncapped);
+    assert(near(source::length2d(fast), 400));
+
     std::puts("source movement: ok");
     return 0;
 }
