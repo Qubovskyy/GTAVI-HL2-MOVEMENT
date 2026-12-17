@@ -1,0 +1,24 @@
+# GTAVI-HL2-MOVEMENT in one DLL with no loader to install: VILoader and its gta6 API built in with the mod.
+# Needs VILoader's source beside this repository (../VILoader).
+[package]
+name = "hl2_movement_standalone"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+viloader = { path = "../../VILoader/viloader", features = ["embedded"] }
+gta6 = { path = "../../VILoader/mods/gta6", features = ["embedded"] }
+vi-modapi = { path = "../../VILoader/vi-modapi" }
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+panic = "abort"
+
+[workspace]

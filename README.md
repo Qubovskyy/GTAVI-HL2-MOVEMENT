@@ -6,8 +6,9 @@ Freeman: no animation wind-up, instant direction changes, air strafing and
 bunny hopping. Press again for the game's own player. The game starts with its
 own.
 
-A [VILoader](https://github.com/Qubovskyy/VILoader) mod, for GTA VI build
-1.0.2.1 running through Larp or Vodka.
+For GTA VI build 1.0.2.1 running through Larp or Vodka. It comes in two
+versions: one DLL that needs nothing else, and a
+[VILoader](https://github.com/Qubovskyy/VILoader) mod.
 
 What it does, as Source SDK 2013's `CGameMovement` with HL2's settings:
 
@@ -42,24 +43,23 @@ From the [releases](https://github.com/Qubovskyy/GTAVI-HL2-MOVEMENT/releases):
 
 | Archive | For |
 | --- | --- |
-| `GTAVI-HL2-MOVEMENT-<version>-with-VILoader.rar` | You do not have VILoader: the mod and VILoader together |
+| `GTAVI-HL2-MOVEMENT-<version>-standalone.rar` | No loader needed: one DLL (VILoader's code built in) |
 | `GTAVI-HL2-MOVEMENT-<version>-for-VILoader.rar` | You have VILoader: the mod alone |
 
 ## Install
 
 Unpack the archive next to the launcher's executable: in Vodka's folder
 (beside `vodka.exe`), or in Larp's `bin\` (beside `larp.exe`). Nothing there
-is replaced. You get:
+is replaced. Start the game as usual and press F1 when you are on foot.
 
-```
-winmm.dll                  VILoader          (with-VILoader archive only)
-VILoader\gta6.dll          its GTA VI API    (with-VILoader archive only)
-mods\hl2_movement.dll      the mod
-mods\hl2_movement.ini      its settings
-```
+**Standalone**: you get `mods\GTAVI-HL2-MOVEMENT.dll` and
+`mods\hl2_movement.ini`. Vodka and Larp load every DLL in `mods\` themselves;
+nothing else is needed. Do not use it together with VILoader (`winmm.dll`):
+with VILoader, take the other archive. The log is `mods\viloader.log`.
 
-Start the game as usual and press F1 when you are on foot. The log is
-`mods\viloader.log`.
+**For VILoader**: you get `mods\hl2_movement.dll` and `mods\hl2_movement.ini`,
+for VILoader 0.5.2 or newer with its `gta6` API (`VILoader\gta6.dll`). It is
+listed in VILoader's F7 menu; the log is `mods\viloader.log`.
 
 ## Settings (hl2_movement.ini)
 
@@ -113,7 +113,11 @@ From a "x64 Native Tools Command Prompt for VS":
 build.bat
 ```
 
-builds and runs the movement test, then `build\hl2_movement.dll`.
+builds and runs the movement test, then `build\hl2_movement.dll` (VILoader)
+and, when [VILoader](https://github.com/Qubovskyy/VILoader)'s source is in
+`..\VILoader`, `build\standalone\GTAVI-HL2-MOVEMENT.dll`: the crate in
+[`standalone/`](standalone) links VILoader (its `embedded` feature) and gta6
+into one DLL with the mod's C++.
 
 ## Rules
 
