@@ -6,8 +6,8 @@ Freeman: no animation wind-up, instant direction changes, air strafing and
 bunny hopping. Press again for the game's own player. The game starts with its
 own.
 
-For GTA VI build 1.0.2.1 running through Larp or Vodka. It comes in two
-versions: one DLL that needs nothing else, and a
+For GTA VI build 1.0.2.1 running through Larp or Vodka. It comes as one DLL
+that needs nothing else, or as a
 [VILoader](https://github.com/Qubovskyy/VILoader) mod.
 
 What it does, as Source SDK 2013's `CGameMovement` with HL2's settings:
@@ -44,6 +44,7 @@ From the [releases](https://github.com/Qubovskyy/GTAVI-HL2-MOVEMENT/releases):
 | Archive | For |
 | --- | --- |
 | `GTAVI-HL2-MOVEMENT-<version>-standalone.rar` | No loader needed: one DLL (VILoader's code built in) |
+| `GTAVI-HL2-MOVEMENT-<version>-with-VILoader.rar` | The mod and VILoader 0.5.2 together, as separate files |
 | `GTAVI-HL2-MOVEMENT-<version>-for-VILoader.rar` | You have VILoader: the mod alone |
 
 ## Install
@@ -55,7 +56,11 @@ is replaced. Start the game as usual and press F1 when you are on foot.
 **Standalone**: you get `mods\GTAVI-HL2-MOVEMENT.dll` and
 `mods\hl2_movement.ini`. Vodka and Larp load every DLL in `mods\` themselves;
 nothing else is needed. Do not use it together with VILoader (`winmm.dll`):
-with VILoader, take the other archive. The log is `mods\viloader.log`.
+with VILoader, take one of the VILoader archives. The log is `mods\viloader.log`.
+
+**With VILoader**: you get `winmm.dll` (VILoader), `VILoader\gta6.dll` (its
+GTA VI API), `mods\hl2_movement.dll` and `mods\hl2_movement.ini`. Other
+VILoader mods can go in `mods\` beside it.
 
 **For VILoader**: you get `mods\hl2_movement.dll` and `mods\hl2_movement.ini`,
 for VILoader 0.5.2 or newer with its `gta6` API (`VILoader\gta6.dll`). It is
