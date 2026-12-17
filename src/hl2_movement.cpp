@@ -328,7 +328,7 @@ bool take(gta6::Ped me) {
 
 // --- the mouse, read raw ---
 // The mod's own mouse: raw counts (no smoothing, no acceleration) from a window of its own, while the mod's
-// camera is on. Raw input goes to one window per process, so the game's (Darner's) registration is saved and
+// camera is on. Raw input goes to one window per process, so the game's (the launcher's) registration is saved and
 // given back when the camera goes off.
 std::atomic<long> mouse_dx{0}, mouse_dy{0};
 HWND raw_window = nullptr;

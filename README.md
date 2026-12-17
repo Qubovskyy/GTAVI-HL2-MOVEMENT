@@ -1,38 +1,65 @@
-# GTAVI-HL2Movement
+# GTAVI-HL2-MOVEMENT
 
-Half-Life 2's player for GTA VI, on foot: press **F1** (or **D-pad Left**) and
+Half-Life 2's player for GTA VI, on foot. Press **F1** (or **D-pad Left**) and
 you are in first person with no body, moving the way Source moves Gordon
-Freeman. Press again for the game's own player. The game starts with its own.
+Freeman: no animation wind-up, instant direction changes, air strafing and
+bunny hopping. Press again for the game's own player. The game starts with its
+own.
+
+A [VILoader](https://github.com/Qubovskyy/VILoader) mod, for GTA VI build
+1.0.2.1 running through Larp or Vodka.
 
 What it does, as Source SDK 2013's `CGameMovement` with HL2's settings:
 
 - ground friction and acceleration (`sv_friction 4`, `sv_stopspeed 100`,
-  `sv_accelerate 10`): no animation wind-up, instant direction changes;
+  `sv_accelerate 10`);
 - air acceleration with the 30 u/s cap (`sv_airaccelerate 10`): air strafing
-  and bunny hopping;
-- the jump (21 units, `sv_gravity 600`), a new press for every jump;
-- HL2's jump boost, and with it accelerated back-hopping;
-- walk 150, run 190, sprint 320 u/s, ducked a third of that; a speedometer in u/s while it is on.
+  and bunny hopping, with automatic hopping while jump is held;
+- the jump (21 units, `sv_gravity 600`, gravity half before and half after the
+  move, as Source does it) and the duck jump;
+- HL2's jump boost; with `speed_cap = on` also its speed cap, so speed builds
+  only by accelerated back-hopping, as in HL2;
+- walk 150, run 190, sprint 320 u/s, ducked a third of that;
+- the camera at HL2's eye height (64 units, ducked 28) with its own field of
+  view, turned with the mouse through the launcher's own 1:1 mouse aiming;
+- a speedometer in u/s.
 
 | | Keyboard | Pad |
 | --- | --- | --- |
 | On / off | F1 | D-pad Left |
 | Move | W A S D | left stick |
 | Look | mouse | right stick |
-| Jump (hold: auto bunny hop) | Space | A |
+| Jump (hold: bunny hop) | Space | A |
 | Sprint | Shift | left stick click |
 | Walk | Alt | |
 | Duck (in the air: duck jump) | Ctrl | B |
 
 It pauses itself in vehicles, in water, when ragdolling or dead.
 
+## Download
+
+From the [releases](https://github.com/Qubovskyy/GTAVI-HL2-MOVEMENT/releases):
+
+| Archive | For |
+| --- | --- |
+| `GTAVI-HL2-MOVEMENT-<version>-with-VILoader.rar` | You do not have VILoader: the mod and VILoader together |
+| `GTAVI-HL2-MOVEMENT-<version>-for-VILoader.rar` | You have VILoader: the mod alone |
+
 ## Install
 
-Needs [VILoader](https://github.com/Qubovskyy/VILoader) with its `gta6` game
-API (`VILoader\gta6.dll`).
+Unpack the archive next to the launcher's executable: in Vodka's folder
+(beside `vodka.exe`), or in Larp's `bin\` (beside `larp.exe`). Nothing there
+is replaced. You get:
 
-1. Copy `hl2_movement.dll` and `hl2_movement.ini` to `mods\` next to
-   `vodka.exe` (Vodka) or `larp.exe` (Larp: `bin\mods\`).
+```
+winmm.dll                  VILoader          (with-VILoader archive only)
+VILoader\gta6.dll          its GTA VI API    (with-VILoader archive only)
+mods\hl2_movement.dll      the mod
+mods\hl2_movement.ini      its settings
+```
+
+Start the game as usual and press F1 when you are on foot. The log is
+`mods\viloader.log`.
 
 ## Settings (hl2_movement.ini)
 
@@ -76,7 +103,7 @@ person is the game's own view ([`src/first_person.hpp`](src/first_person.hpp),
 the same way as [GTAVI-FPP](https://github.com/Qubovskyy/GTAVI-FPP)).
 
 If the game's rays do not work in a build, the mod does not move the player
-and says why under the speedometer and in `modsiloader.log`.
+and says why under the speedometer and in `mods\viloader.log`.
 
 ## Build
 
