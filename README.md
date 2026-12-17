@@ -1,14 +1,19 @@
 # GTAVI-HL2-MOVEMENT
 
+> **A [VILoader](https://github.com/Qubovskyy/VILoader) mod.** Made for
+> VILoader and built on its modding API: the loader's API (`viloader.h`)
+> for keys, the pad, settings, drawing and memory, and its `gta6` game API
+> (`gta6.h`) for every GTA VI native it calls, on the game's own thread.
+
 Half-Life 2's player for GTA VI, on foot. Press **F1** (or **D-pad Left**) and
 you are in first person with no body, moving the way Source moves Gordon
 Freeman: no animation wind-up, instant direction changes, air strafing and
 bunny hopping. Press again for the game's own player. The game starts with its
 own.
 
-For GTA VI build 1.0.2.1 running through Larp or Vodka. It comes as one DLL
-that needs nothing else, or as a
-[VILoader](https://github.com/Qubovskyy/VILoader) mod.
+For GTA VI build 1.0.2.1 running through Larp or Vodka, with VILoader. For
+players who do not want to install VILoader there is also a standalone build:
+the same mod with VILoader and `gta6` built into one DLL.
 
 What it does, as Source SDK 2013's `CGameMovement` with HL2's settings:
 
@@ -43,20 +48,15 @@ From the [releases](https://github.com/Qubovskyy/GTAVI-HL2-MOVEMENT/releases):
 
 | Archive | For |
 | --- | --- |
-| `GTAVI-HL2-MOVEMENT-<version>-standalone.rar` | No loader needed: one DLL (VILoader's code built in) |
-| `GTAVI-HL2-MOVEMENT-<version>-with-VILoader.rar` | The mod and VILoader 0.5.2 together, as separate files |
-| `GTAVI-HL2-MOVEMENT-<version>-for-VILoader.rar` | You have VILoader: the mod alone |
+| `GTAVI-HL2-MOVEMENT-<version>-with-VILoader.rar` | The mod and VILoader 0.5.2 together, ready to go |
+| `GTAVI-HL2-MOVEMENT-<version>-for-VILoader.rar` | You have VILoader already: the mod alone |
+| `GTAVI-HL2-MOVEMENT-<version>-standalone.rar` | One DLL with VILoader built in, nothing else to install |
 
 ## Install
 
 Unpack the archive next to the launcher's executable: in Vodka's folder
 (beside `vodka.exe`), or in Larp's `bin\` (beside `larp.exe`). Nothing there
 is replaced. Start the game as usual and press F1 when you are on foot.
-
-**Standalone**: you get `mods\GTAVI-HL2-MOVEMENT.dll` and
-`mods\hl2_movement.ini`. Vodka and Larp load every DLL in `mods\` themselves;
-nothing else is needed. Do not use it together with VILoader (`winmm.dll`):
-with VILoader, take one of the VILoader archives. The log is `mods\viloader.log`.
 
 **With VILoader**: you get `winmm.dll` (VILoader), `VILoader\gta6.dll` (its
 GTA VI API), `mods\hl2_movement.dll` and `mods\hl2_movement.ini`. Other
@@ -65,6 +65,11 @@ VILoader mods can go in `mods\` beside it.
 **For VILoader**: you get `mods\hl2_movement.dll` and `mods\hl2_movement.ini`,
 for VILoader 0.5.2 or newer with its `gta6` API (`VILoader\gta6.dll`). It is
 listed in VILoader's F7 menu; the log is `mods\viloader.log`.
+
+**Standalone**: you get `mods\GTAVI-HL2-MOVEMENT.dll` and
+`mods\hl2_movement.ini`. Vodka and Larp load every DLL in `mods\` themselves;
+VILoader inside starts its `gta6` API, then the mod. Do not use it together
+with an installed VILoader (`winmm.dll`): then take the for-VILoader archive. The log is `mods\viloader.log`.
 
 ## Settings (hl2_movement.ini)
 
@@ -92,6 +97,21 @@ hl2_walkspeed = 150
 hl2_normspeed = 190
 hl2_sprintspeed = 320
 ```
+
+## Built on VILoader's API
+
+The mod is a plain VILoader mod ([`src/hl2_movement.cpp`](src/hl2_movement.cpp)):
+it exports `vi_mod_init` and `vi_mod_ready`, and reaches the game through
+VILoader ([`include/`](include) holds VILoader's headers):
+
+| From | What the mod uses it for |
+| --- | --- |
+| VILoader (`viloader.h`, `viloader.hpp`) | keys and the pad (`on_key`, `key_down`, `pad`), `hl2_movement.ini` (`config`), the speedometer (`vi::Draw`), the log, the game window, pattern scans and safe memory reads and writes |
+| `gta6` (`gta6.h`, `gta6.hpp`) | a tick on the game's script thread (`on_tick`) and GTA VI's natives (`invoke`): the player's ped, its coords and rotation, the gameplay camera, rays, controls, a camera of its own; `script(0)` for rays outside any game script; a native that crashes is caught and turned off |
+
+The standalone build changes none of that: [`standalone/`](standalone) links
+VILoader (its `embedded` feature) and `gta6` into one DLL with the same C++,
+and VILoader inside starts them as it would from its folders.
 
 ## How it works
 
